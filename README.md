@@ -1,95 +1,79 @@
 # Planners Quanti Box
 
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-2563eb)](LICENSE)
+[![Node](https://img.shields.io/badge/node-%3E%3D20-339933)](https://nodejs.org)
 
-把 CSV、TSV、Excel、JSON 或结构化表格转为可复算、可回到业务语境的定量决策判断。Skill 会先评估数据与识别设计，提出精确分析方案并等待用户确认，再生成可追溯的离线 HTML 与 Markdown 报告。
+**把 CSV、Excel、TSV、JSON 等业务数据变成可复算、能解释、不乱编因果的定量决策报告。**
 
-> 作者：阿祖不看 TVC（小红书同名） · [demyth.info](https://demyth.info) · [Lawyif@163.com](mailto:Lawyif@163.com)
+> 作者：阿祖不看 TVC（小红书同名）· [demyth.info](https://demyth.info) · [Lawyif@163.com](mailto:Lawyif@163.com)
 
-## 它解决什么
+---
+
+## 一句话看懂：它帮你做什么
+
+让 AI 直接“看一份 Excel 下结论”最常见两个翻车：**算错口径却画了很漂亮的图**，或者**把相关性、便利抽样硬写成确定因果**。
+
+**Planners Quanti Box** 给数据分析加了四道硬护栏——先看数据能撑起哪种计算，**请你确认方案再跑数**，把计算结果、客观发现与业务判断拆开记账，最后产出能回到原始数据行验证的报告：
 
 ```text
-数据与决策语境 → Evidence Viability → execution brief → 用户确认
-→ 规范化数据包 → analysis results → findings / judgment ledgers
-→ 预检 → 离线 HTML + Markdown 报告
+你的结构化数据（CSV / TSV / XLSX / JSON）
+  → 1. 数据体检与关系扫描，匹配 Quick / Standard / Deep 深度与分析方法
+  → 2. 暂停等你确认分析设计（CP0：明确“算什么、不承诺什么”）
+  → 3. 规范化计算 + 稳健性挑战 + 图表与业务判断合成
+  → 交付：可复算的 Markdown 报告 + 断网可双击打开的离线 HTML 报告
 ```
 
-支持描述比较、时序、分群、驱动、漏斗、推断、实验与情景分析；不会在缺乏识别设计时把相关、便利样本或排名包装成因果或总体结论。
+**所属生态位（独立定量研究入口）**：可作为独立数据分析工具直接产出决策报告；如果发现需要带回商业提案，也可以作为依据交给 [Planners Proposal System](https://github.com/thePlannerIvan/Planners-Proposal-System) 或 [Planners Bypage](https://github.com/thePlannerIvan/planners-bypage)。
 
-## 适用与不适用
+---
 
-适合：已有结构化数据，需要将数值结果变成可审计业务判断的分析任务。
+## 开箱能做哪 9 类数据分析？
 
-不适合：以原话语义、文化表达或关系事件为证据核心的任务（请用 [Planners Quali Box](https://github.com/thePlannerIvan/planners-quali-box)）；没有支持条件时也不承诺正式预测或因果结论。
+你不用在提问前先选统计模型——把数据和想弄清的决策问题发给它即可，它会在以下 9 大方法族里选择最匹配的一套：
 
-## 安装
+| 你想搞清楚的问题 | 对应分析方法族 | 说明与防护边界 |
+| --- | --- | --- |
+| 各组表现、人群分布、均值与长尾差异 | 描述与比较 | 强制显式分母，不用均值掩盖极值分布 |
+| 笔记、达人、图文与互动字段拆解 | 内容表现 | 区分互动与转化，防投流/自然流量混杂 |
+| 给大量样本打业务标签、做分层聚类 | 分类与分层 | 未经两轮抽样复核时自动降级为探索性判断 |
+| 月度/周度趋势、节点波动与周期变化 | 时间序列 | 识别短序列、统计缺口与统计口径变更 |
+| 从抽样问卷或样本数据推及总体特征 | 统计推断 | 非概率样本禁止做无条件总体外推 |
+| 到底哪个因素真正推动结果指标上升或下跌 | 驱动诊断 | 排查多重共线性、代理变量与事后筛选偏差 |
+| 新客留存、转化漏斗与多阶段流失定位 | 队列与漏斗 | 严守事件时间先后顺序与右删失（未观察期）边界 |
+| A/B 测试、促销活动或上线前后的真实增量 | 实验与因果 | 若识别假设（随机化/平行趋势等）不成立，立即停止因果措辞 |
+| 按当前趋势推演未来容量或资源预算区间 | 预测与情景 | 数据跨度不足或存在结构突变时仅做条件情景推演，不给单点承诺 |
+
+---
+
+## 它怎样防止“算错数”和“瞎编判断”
+
+- **先确认后计算（CP0 硬门槛）**：在跑正式分析前，先向你展示“当前数据能回答什么、打算跑哪些关系、不能回答什么”。你批准的范围会被原文写进最终报告的方法章节。
+- **单向证据链，不在写报告时现编数字**：图表只读取计算阶段落盘的数据序列，报告里的每条结论都绑定对应的计算结果 ID（`analysis-results` / `findings` / `judgments`），从根源杜绝图表文字和正文数字打架。
+- **按任务复杂度自动分档**：单表快速描述/对比走 **Quick**；多维跨表下钻走 **Standard**；归因、因果、分类与推演自动进入 **Deep** 并触发质量门。
+
+---
+
+## 什么时候选我 vs 选别的 Skill
+
+| 你的材料类型 | 用哪个 Skill | 分界铁律（只看证据单位） |
+| --- | --- | --- |
+| 销售明细、问卷量表、投放报表、埋点表、财务表 | **本 Skill (`planners-quanti-box`)** | 证据单位是**可计算的行、列、数值与时间序列** |
+| 用户访谈逐字稿、社媒正文、评论区原话、开放题 | [`planners-quali-box`](https://github.com/thePlannerIvan/planners-quali-box) | 证据单位是**文本语义**；混合问卷应把数值题与开放题拆开各出报告 |
+| 一篇写好的 PPT/Word 稿件需要交叉查数字和引用是否跑偏 | [`planners-fact-check`](https://github.com/thePlannerIvan/planners-fact-check) | `fact-check` 负责上线前事实核对，不负责从零做数据建模分析 |
+
+---
+
+## 快速开始与安装
+
+### 1. DSH 用户（推荐）
+
+通过 [Planners Form](https://github.com/thePlannerIvan/planners-form) 在 DSH 设置里勾选 `planners-quanti-box` 一键安装。
+
+### 2. Codex / Claude Code 用户
 
 ```bash
 npx skills add https://github.com/thePlannerIvan/planners-quanti-box --skill planners-quanti-box
 ```
-
-## 公共模组（缺了会自动装）
-
-本 Skill 依赖若干**公共模组**（独立发布的条目，不是本仓库的一部分）：
-
-- [`planners-review-core`](https://github.com/thePlannerIvan/planners-review-core) —— 审阅面契约、桥与本地宿主
-- [`planners-source-index`](https://github.com/thePlannerIvan/planners-source-index) —— 来源索引契约与唯一校验器
-- [`planners-fact-check`](https://github.com/thePlannerIvan/planners-fact-check) —— 事实核查契约与校验器
-- [`planners-report-kit`](https://github.com/thePlannerIvan/planners-report-kit) —— 报告装配与校验（仅带报告出口的 Skill 需要）
-
-某个模组不在本地时，本 Skill 的适配器会**自动从 GitHub 装它**，不需要手动准备。适配器找的地方按顺序：
-
-1. `$PLANNERS_MODULES_HOME/<模组名>`
-2. 本 Skill 的兄弟目录 `<skills-root>/<模组名>`（发布后的主路径）
-3. monorepo 里 `02-skills-library/<分类>/<模组名>`
-4. **用户级安装根**：`$PLANNERS_MODULES_INSTALL_DIR` → `$PLANNERS_MODULES_HOME`（仅当它已含该模组，或那目录还不存在）→ 默认 `~/.planners-modules/<模组名>`
-
-前三条都没有时才自动安装（顺序不变，**本地永远优先、不会无条件联网**）；装到第 4 条那个**库外**用户级目录，**绝不写进** `02-skills-library` 工作树、`~/.codex|~/.claude|~/.gemini` 的技能目录、或任何系统目录。安装过程**不静默**：会打印缺哪个、找过哪些路径、从哪个 URL 装、装到哪、用的是 `git clone --depth 1` 还是 `npx skills add`、以及装到的 **commit**。装完先在暂存目录里验证（`SKILL.md` + 该模组声明的契约/校验器锚点文件都在），再用 rename 原子就位；**任何失败都会清掉暂存、不留半成品**，并给出可复制的手动安装命令。
-
-要它**只报不装**（CI／离线／审计）：
-
-```bash
-PLANNERS_NO_AUTO_INSTALL=1 <你的命令>
-```
-
-| 环境变量 | 作用 |
-|---|---|
-| `PLANNERS_MODULES_HOME` | 指定已有模组所在目录（解析第 1 条，也兼作安装根） |
-| `PLANNERS_MODULES_INSTALL_DIR` | 只指定**自动安装**的落点（优先级高于上面那条） |
-| `PLANNERS_MODULES_REF` | 要钉的 tag 或分支（不设 = 装默认分支 HEAD） |
-| `PLANNERS_NO_AUTO_INSTALL=1` | 只报不装；缺依赖时如实失败并打印手动命令 |
-
-装的是**默认分支 HEAD**，日志里**永远打 commit**；HEAD 恰好被某个 tag 指着时，tag 也一并打出来。想钉版本就设 `PLANNERS_MODULES_REF`：
-
-```bash
-PLANNERS_MODULES_REF=v1.0.0 <你的命令>     # 钉在 tag 上
-PLANNERS_MODULES_REF=main   <你的命令>     # 钉在某个分支上
-```
-
-钉了不存在的 ref 会**如实失败**（不会悄悄退回 HEAD），错误里带正确的可复制命令。
-
-### 两条命令别搞混：谁装 Skill，谁抓依赖
-
-**用户装一个 Skill** —— 用 Skills CLI，它会把条目放进各 agent 的技能目录：
-
-```bash
-npx skills add https://github.com/thePlannerIvan/<Skill 名> --skill <Skill 名>
-```
-
-**Skill 自己抓一个公共模组（内部依赖）** —— 用 `git clone`，落在库外的单一安装根：
-
-```bash
-git clone --depth 1 https://github.com/thePlannerIvan/<模组名>.git \
-  "$HOME/.planners-modules/<模组名>"
-# 想钉版本：加 --branch v1.0.0
-```
-
-**内部依赖为什么不走 `npx skills add`**：它没有 `--dir` 之类的落点参数，只会写进 `~/.claude/skills`、`~/.codex/skills` 这类 **runtime 技能目录**（那是发布器的领地，写进去等于多一份漂移副本）；而且它下载的目录**不带 `.git`**，拿不到 commit、也就没法追溯装的是哪一版。**门面命令归用户，内部依赖归 clone** —— 上面自动安装走的就是这条。
-
-> 自动安装器自己的不变量测试（安装根优先级、禁地断言、候选顺序、幂等、失败清理、只报不装）：
-> `node --test scripts/lib/planners-modules-install.test.mjs`
-
-
 
 或克隆到本地 Skill 目录：
 
@@ -99,49 +83,92 @@ git clone https://github.com/thePlannerIvan/planners-quanti-box.git ~/.codex/ski
 git clone https://github.com/thePlannerIvan/planners-quanti-box.git ~/.claude/skills/planners-quanti-box
 ```
 
-## 使用
+### 3. 直接开始提问
+
+把表格放进项目目录，在对话里直接说：
 
 ```text
-使用 $planners-quanti-box，检查这份业务数据，
-说明推荐方法、拟检查关系、预期信息和边界；先等我确认，再完成正式分析和报告。
+使用 $planners-quanti-box 检查这份业务表：
+说明适合的分析方法、拟验证的变量关系与结论边界；先等我确认方案，再做正式计算和出报告。
 ```
 
-CP0 是硬门槛：只有用户明确批准与当前数据快照绑定的 `execution-brief`，Skill 才进入正式计算。结果、发现、判断和报告分别保存在独立权威接口中，避免报告阶段补造结论。
+### 运行时依赖（缺了会自动处理）
 
-## 开发与验证
+- **环境要求**：Node.js 20+。**不依赖 DSH**，可在任意终端 / Agent 运行时使用；CP0 确认直接在对话中完成，不调用侧栏审阅插件。
+- **自动按需加载的公共模组**（首次运行时若本地没有会自动拉取至 `~/.planners-modules/`）：
+  - [`planners-source-index`](https://github.com/thePlannerIvan/planners-source-index) —— 数据源快照哈希与覆盖盲区登记
+  - [`planners-report-kit`](https://github.com/thePlannerIvan/planners-report-kit) —— 离线单文件 HTML 报告装配与交付门禁
+
+---
+
+<details>
+<summary>开发者说明：环境变量、目录结构与自检命令（普通用户可忽略）</summary>
+
+### 公共模组解析顺序与环境变量
+
+适配器（`scripts/lib/planners-modules.mjs`）仅解析本 Skill 实际使用的 `planners-source-index` 与 `planners-report-kit`，按以下顺序本地优先查找：
+
+1. `$PLANNERS_MODULES_HOME/<模组名>`
+2. 本 Skill 的兄弟目录 `<skills-root>/<模组名>`
+3. monorepo 目录 `02-skills-library/00-system/<模组名>`
+4. 用户级安装根（`$PLANNERS_MODULES_INSTALL_DIR` → `$PLANNERS_MODULES_HOME` → 默认 `~/.planners-modules/<模组名>`）
+
+前三条未命中时自动 `git clone --depth 1` 至第 4 条（库外用户目录）。如需禁用联网自动拉取（只报错不安装）：
 
 ```bash
-node scripts/validate_skill.mjs             # 结构 + 陈旧引用黑名单
+PLANNERS_NO_AUTO_INSTALL=1 node scripts/lib/planners-modules.mjs --check
+```
+
+| 环境变量 | 作用 |
+| --- | --- |
+| `PLANNERS_MODULES_HOME` | 指定已有模组根目录（也兼作默认安装落点） |
+| `PLANNERS_MODULES_INSTALL_DIR` | 仅指定自动安装的目标根目录 |
+| `PLANNERS_MODULES_REF` | 指定要锁定的 tag 或分支 |
+| `PLANNERS_NO_AUTO_INSTALL=1` | 只报缺项并打印手动安装命令 |
+
+### 开发与自检
+
+```bash
+node scripts/validate_skill.mjs             # 结构与陈旧引用检查
 node scripts/test_contracts.mjs
 node scripts/test_report_pipeline.mjs
 node scripts/test_chart_types.mjs
-node scripts/test_no_review_surface.mjs     # 钉住「不做审阅面」这条裁定
+node scripts/test_no_review_surface.mjs     # 校验「CP0 留在对话、禁止调用 planners-review-core」
 node scripts/lib/planners-modules-install.test.mjs
 ```
 
-## 目录结构
+### 目录结构
 
 ```text
 planners-quanti-box/
 ├── SKILL.md
 ├── agents/openai.yaml
 ├── assets/report-shell.html
-├── contracts/           # 数据画像、执行简报、结果、发现与判断账本契约
-├── evals/               # 自带测试、语言配对评估与真实数据测试清单
+├── contracts/           # data-profile / execution-brief / results / findings / judgments 契约
+├── evals/               # 回归测试、中英文配对评估清单
 ├── methods/             # 方法注册表、决策配方与经验注册表
-├── playbooks/           # 描述比较、时序、分群、驱动、漏斗、推断、实验、情景
-├── references/          # 图表选择、证据与因果、判断合成、关系发现、问卷质量门
-├── scripts/             # 数据检视与规范化、报告装配与渲染、契约校验
+├── playbooks/           # 9 个分析方法族的执行手册
+├── references/          # 图表选型、因果证据门、问卷质量门与判断语言
+├── scripts/             # 数据体检与规范化、报告装配与校验
 └── stages/              # 00–07 分阶段工作流
 ```
 
-## 授权、署名与商业支持
+</details>
 
-- 以 [AGPL-3.0-only](LICENSE) 发布；
-- 请保留 [NOTICE](NOTICE) 中的项目来源；
-- 修改版须标明 fork 或改动，且不得暗示作者背书，详见 [TRADEMARK.md](TRADEMARK.md)；
-- 闭源授权、私有部署、团队工作流定制、培训和咨询见 [COMMERCIAL.md](COMMERCIAL.md)。
+---
+
+## 品牌边界、开源协议与商业合作
+
+- **许可协议**：以 [AGPL-3.0-only](LICENSE) 开源发布，允许商业使用；若对外提供修改版或网络服务，须按协议公开对应源码。
+- **署名与商标**：请保留 [NOTICE](NOTICE) 中的作者与来源信息；Skill 内部来源识别默认不写入最终客户交付物。修改或衍生版本请标注 fork 且不得暗示官方背书，详见 [TRADEMARK.md](TRADEMARK.md)。
+- **商业支持**：企业数据决策流程定制、私有部署或闭源授权，请联系 `Lawyif@163.com` 或访问 [demyth.info](https://demyth.info)，详见 [COMMERCIAL.md](COMMERCIAL.md)。
+
+## 相关项目
+
+- [Planners Quali Box](https://github.com/thePlannerIvan/planners-quali-box) —— 访谈、评论与文本语料的定性洞察分析
+- [Planners Source Index](https://github.com/thePlannerIvan/planners-source-index) —— 数据快照登记与覆盖盲区账本
+- [Planners Report Kit](https://github.com/thePlannerIvan/planners-report-kit) —— 单文件离线 HTML 报告装配引擎
 
 ## English summary
 
-Planners Quanti Box is a quantitative decision-analysis Skill for structured data. It requires explicit approval of a data-bound execution brief, keeps calculations, findings and judgments separately traceable, and renders an offline single-file HTML report.
+Planners Quanti Box turns structured spreadsheets and tables into reproducible quantitative decisions. It inspects data viability, requires explicit approval of an analysis brief before computing, prevents unwarranted causal claims, keeps results/findings/judgments separately traceable, and renders an offline single-file HTML report.
