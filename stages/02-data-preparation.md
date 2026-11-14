@@ -46,7 +46,7 @@ Standard / Deep 产出 `dataset-manifest.json`，它登记一个或多个类型�
 
 `normalize_data.mjs` **同时产出 `source-index.json`**（公共件 `planners-source-index` 的 `source-index/2.0.0`）：这是**文件级**账目 —— 每个输入的原文件哈希与字节数、覆盖状态、以及它在规范化表里的行区间。它与 manifest 的**表级**账目（行数、观察单位）各管一层，`validate_run.mjs` 校验两者的一跳对应。
 
-**输入没有整份读入时**（只取一张 Sheet、只抽样、或明确排除），必须声明：`--coverage-status partial|sampled` 配 `--coverage-scope`（实际读到哪）与 `--impact`（会让哪些判断不成立）。**这是「没读到的部分」在这一家唯一的落点** —— 过去它完全没有这个字段，下游会把部分覆盖当成全量。
+**输入没有整份读入时**（只取一张 Sheet、只抽样、或明确排除），必须声明：`--coverage-status partial|sampled` 配 `--coverage-scope`（实际读到哪）与 `--impact`（会让哪些判断不成立）。**这是「没读到的部分」在这一家唯一的落点** —— 过去它完全没有这个字段，下游会把部分覆盖当成全量。同时要交 `--blind-spots <file.json>`：每个非 full 的输入一条 `{input, reason, impact_if_incomplete}`，写进 `source-index` 的 `blind_spots`。不交的话 `normalize_data.mjs` 直接失败、不写索引，不会留到 `validate_run` 才红。
 
 ## 完成标准
 

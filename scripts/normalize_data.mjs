@@ -44,5 +44,25 @@ try{
         conflicts:[],notes:''};
     }),
     blind_spots:[]};
+  // 盲区：coverage 不是 full 就必须逐条声明，缺一条就不写盘（原来恒写空数组，最后才在 validate_run 红）。
+  if(coverageStatus!=='full'){
+    const blindFile=args['blind-spots'];
+    let declared=[];
+    if(blindFile){try{declared=JSON.parse(fs.readFileSync(path.resolve(String(blindFile)),'utf8'))}catch(error){console.error(`--blind-spots 无法读取或不是合法 JSON：${error.message}`);process.exit(2)}}
+    if(!Array.isArray(declared))declared=[];
+    const missing=[];
+    for(const source of sourceIndex.sources){
+      const hit=declared.find(entry=>entry&&(entry.source_id===source.source_id||entry.input===source.origin.path));
+      if(!hit||!String(hit.reason||'').trim()){missing.push(source.origin.path);continue}
+      sourceIndex.blind_spots.push({source_id:source.source_id,reason:String(hit.reason).trim(),...(hit.impact_if_incomplete?{impact_if_incomplete:String(hit.impact_if_incomplete)}:{})});
+    }
+    if(missing.length){
+      console.error(`coverage-status 是 ${coverageStatus}，这些输入必须在 --blind-spots 文件里逐条写 reason：`);
+      for(const item of missing)console.error(`  - ${item}`);
+      console.error('写法：[{"input": "<输入文件路径>", "reason": "没读到什么、为什么", "impact_if_incomplete": "会让哪些判断不成立"}]');
+      console.error('source-index 未写盘。');
+      process.exit(1);
+    }
+  }
   fs.writeFileSync(indexPath,JSON.stringify(sourceIndex,null,2)+'\n','utf8');console.log(`Normalized ${normalized.length} rows from ${sources.length} input(s); canonical policy=${policy}, duplicate rows=${duplicateSummary.duplicate_rows} -> ${out}; manifest -> ${manifestPath}; source-index -> ${indexPath}`);
 }catch(error){console.error(error.message);process.exit(1)}
