@@ -15,7 +15,7 @@ description: 通用定量决策分析与离线 HTML 报告 Skill。用于 CSV、
 
 混合材料拆成两段：量表题与结构化字段归本 Skill，开放题归 Quali。用户要「各品牌声量对比，再告诉我评论里为什么」时，声量与占比归本 Skill，动机与表达归 Quali。不要为了给数字配解释就把定性材料塞进本 Skill 的分析链。
 
-Quanti 的结论只引用自己的 `analysis-results` 与 `source-index`；引用 Quali 的证据前，先确认那条证据在 `planners-source-index` 里有 `source_id`，否则不要转引。
+Quanti 的结论只引用自己的 `analysis-results` 与 `source-index`；引用 Quali 的证据前，先确认那条证据在公共底座 `planners-fact-check` 规范的 `source-index.json` 里有 `source_id`，否则不要转引。
 
 ## 全景与权威接口
 
@@ -73,7 +73,7 @@ Quanti 的结论只引用自己的 `analysis-results` 与 `source-index`；引�
 - 每个 result 绑定数据快照、execution brief、转换版本；Standard/Deep 还绑定 dataset manifest。
 - 每个 finding 引用具体 result ID；failed finding 不得进入 judgment；报告只引用 ledger。
 - 分类没有真实抽样、错分记录、两轮复核和修正前后变化时，只能产生 exploratory 判断。
-- HTML 使用统一渲染器、离线单文件、页眉水印取公共件 `attribution.json` 的 `watermark`（本 Skill 不存字面量），完成后直接打开。
+- HTML 使用统一渲染器、离线单文件、页眉水印使用标准署名（`阿祖不看 TVC · demyth.info`，由 `scripts/lib/report-assembly.mjs` 统一注入与校验，全库一致性由 `validate_library.py` 守卫），完成后直接打开。
 
 ## 机器与人的边界
 

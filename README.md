@@ -13,23 +13,17 @@
 
 让 AI 直接“看一份 Excel 下结论”最常见两个翻车：**算错口径却画了很漂亮的图**，或者**把相关性、便利抽样硬写成确定因果**。
 
-**Planners Quanti Box** 给数据分析加了四道硬护栏——先看数据能撑起哪种计算，**请你确认方案再跑数**，把计算结果、客观发现与业务判断拆开记账，最后产出能回到原始数据行验证的报告：
+**Planners Quanti Box** 给数据分析加上四道硬护栏——先看数据能撑起哪种计算，**请你确认方案再跑数**，把计算数值、客观发现与业务判断拆开记账，最后产出能回到原始数据行验证的报告：
 
 ```text
 你的结构化数据（CSV / TSV / XLSX / JSON）
-  → 1. 数据体检与关系扫描，匹配 Quick / Standard / Deep 深度与分析方法
-  → 2. 暂停等你确认分析设计（CP0：明确“算什么、不承诺什么”）
+  → 1. 数据体检与关系扫描，按复杂度匹配速览 / 标准 / 深度分析方法
+  → 2. 暂停等你确认分析方案（先说清“算什么、绝对不承诺什么”）
   → 3. 规范化计算 + 稳健性挑战 + 图表与业务判断合成
-  → 交付：可复算的 Markdown 报告 + 断网可双击打开的离线 HTML 报告
+  → 4. 交付：可复算的 Markdown 报告 + 断网可双击打开的离线 HTML 报告
 ```
 
-**所属生态位（独立定量研究入口）**：可作为独立数据分析工具直接产出决策报告；如果发现需要带回商业提案，也可以作为依据交给 [Planners Proposal System](https://github.com/thePlannerIvan/Planners-Proposal-System) 或 [Planners Bypage](https://github.com/thePlannerIvan/planners-bypage)。
-
----
-
-## 开箱能做哪 9 类数据分析？
-
-你不用在提问前先选统计模型——把数据和想弄清的决策问题发给它即可，它会在以下 9 大方法族里选择最匹配的一套：
+- **开箱覆盖 9 类定量决策方法族**（不用自己提前挑统计模型，直接丢数据和业务问题即可）：
 
 | 你想搞清楚的问题 | 对应分析方法族 | 说明与防护边界 |
 | --- | --- | --- |
@@ -43,98 +37,73 @@
 | A/B 测试、促销活动或上线前后的真实增量 | 实验与因果 | 若识别假设（随机化/平行趋势等）不成立，立即停止因果措辞 |
 | 按当前趋势推演未来容量或资源预算区间 | 预测与情景 | 数据跨度不足或存在结构突变时仅做条件情景推演，不给单点承诺 |
 
----
-
-## 它怎样防止“算错数”和“瞎编判断”
-
-- **先确认后计算（CP0 硬门槛）**：在跑正式分析前，先向你展示“当前数据能回答什么、打算跑哪些关系、不能回答什么”。你批准的范围会被原文写进最终报告的方法章节。
-- **单向证据链，不在写报告时现编数字**：图表只读取计算阶段落盘的数据序列，报告里的每条结论都绑定对应的计算结果 ID（`analysis-results` / `findings` / `judgments`），从根源杜绝图表文字和正文数字打架。
-- **按任务复杂度自动分档**：单表快速描述/对比走 **Quick**；多维跨表下钻走 **Standard**；归因、因果、分类与推演自动进入 **Deep** 并触发质量门。
+- **图表与正文数字绝不打架**：图表只读取计算阶段落盘的数据序列，写报告阶段不再现编数字。
 
 ---
 
 ## 什么时候选我 vs 选别的 Skill
 
-| 你的材料类型 | 用哪个 Skill | 分界铁律（只看证据单位） |
+| 你的当下需求 | 用哪个 Skill | 原因 |
 | --- | --- | --- |
-| 销售明细、问卷量表、投放报表、埋点表、财务表 | **本 Skill (`planners-quanti-box`)** | 证据单位是**可计算的行、列、数值与时间序列** |
-| 用户访谈逐字稿、社媒正文、评论区原话、开放题 | [`planners-quali-box`](https://github.com/thePlannerIvan/planners-quali-box) | 证据单位是**文本语义**；混合问卷应把数值题与开放题拆开各出报告 |
+| 分析销售明细、问卷量表、投放报表、埋点表、财务表 | **本 Skill (`planners-quanti-box`)** | 证据单位是**可计算的行、列、数值与时间序列** |
+| 分析用户访谈逐字稿、社媒正文、评论区原话、开放题 | [`planners-quali-box`](https://github.com/thePlannerIvan/planners-quali-box) | 证据单位是**文本语义**；混合问卷应把数值题与开放题拆开各出报告 |
 | 一篇写好的 PPT/Word 稿件需要交叉查数字和引用是否跑偏 | [`planners-fact-check`](https://github.com/thePlannerIvan/planners-fact-check) | `fact-check` 负责上线前事实核对，不负责从零做数据建模分析 |
+| 把分析发现带入商业提案主线或整理成逐页 PPT 文案 | [`planners-proposal`](https://github.com/thePlannerIvan/planners-proposal) / [`planners-bypage`](https://github.com/thePlannerIvan/planners-bypage) | 可作为独立分析入口，也可作为依据交接下游写提案 |
 
 ---
 
-## 快速开始与安装
+## 30 秒上手与安装
 
-### 1. DSH 用户（推荐）
+### 方式一：通用 Agent 平台（Claude Code / Codex / Antigravity / Cursor，零插件即用）
 
-通过 [Planners Form](https://github.com/thePlannerIvan/planners-form) 在 DSH 设置里勾选 `planners-quanti-box` 一键安装。
-
-### 2. Codex / Claude Code 用户
-
-```bash
-npx skills add https://github.com/thePlannerIvan/planners-quanti-box --skill planners-quanti-box
-```
-
-或克隆到本地 Skill 目录：
-
-```bash
-git clone https://github.com/thePlannerIvan/planners-quanti-box.git ~/.codex/skills/planners-quanti-box
-# 或
-git clone https://github.com/thePlannerIvan/planners-quanti-box.git ~/.claude/skills/planners-quanti-box
-```
-
-### 3. 直接开始提问
-
-把表格放进项目目录，在对话里直接说：
+**安装提示词（直接发给你的 Agent）**：
 
 ```text
-使用 $planners-quanti-box 检查这份业务表：
-说明适合的分析方法、拟验证的变量关系与结论边界；先等我确认方案，再做正式计算和出报告。
+请帮我安装 planners-quanti-box Skill 及它的来源核查底座：使用 npx skills add 依次安装 https://github.com/thePlannerIvan/planners-fact-check 和 https://github.com/thePlannerIvan/planners-quanti-box。
 ```
 
-### 运行时依赖（缺了会自动处理）
+或自己手动在终端运行以下两条命令（需 Node.js 20+）：
 
-- **环境要求**：Node.js 20+。**不依赖 DSH**，可在任意终端 / Agent 运行时使用；CP0 确认直接在对话中完成，不调用侧栏审阅插件。
-- **自动按需加载的公共模组**（首次运行时若本地没有会自动拉取至 `~/.planners-modules/`）：
-  - [`planners-source-index`](https://github.com/thePlannerIvan/planners-source-index) —— 数据源快照哈希与覆盖盲区登记
-  - [`planners-report-kit`](https://github.com/thePlannerIvan/planners-report-kit) —— 离线单文件 HTML 报告装配与交付门禁
+```bash
+npx skills add https://github.com/thePlannerIvan/planners-fact-check --skill planners-fact-check -y
+npx skills add https://github.com/thePlannerIvan/planners-quanti-box --skill planners-quanti-box -y
+```
+
+### 方式二：DSH（DeepSeek Harness 桌面端）用户
+
+如果你使用 DeepSeek Harness（DSH），可以通过一键安装器 [Planners Form](https://github.com/thePlannerIvan/planners-form) 在设置页勾选 `planners-quanti-box`（会连带安装配套的 `planners-fact-check`）；本 Skill 的方案确认直接在对话中完成，不依赖侧栏插件，在任意平台都可开箱运行并导出离线单文件 HTML 报告。
+
+### 装完怎么对 AI 开口？（直接复制）
+
+把表格放进当前项目目录，在对话里直接说：
+
+```text
+用 $planners-quanti-box 检查这份业务数据表：
+说明适合的分析方法、拟验证的变量关系与结论边界；先等我确认方案，再做正式计算和出报告。
+```
 
 ---
 
 <details>
-<summary>开发者说明：环境变量、目录结构与自检命令（普通用户可忽略）</summary>
+<summary>开发者说明：CLI、架构细节、目录结构与测试（普通用户可忽略）</summary>
 
-### 公共模组解析顺序与环境变量
+### 权威接口、任务分档与 CP0 门槛
 
-适配器（`scripts/lib/planners-modules.mjs`）仅解析本 Skill 实际使用的 `planners-source-index` 与 `planners-report-kit`，按以下顺序本地优先查找：
-
-1. `$PLANNERS_MODULES_HOME/<模组名>`
-2. 本 Skill 的兄弟目录 `<skills-root>/<模组名>`
-3. monorepo 目录 `02-skills-library/00-system/<模组名>`
-4. 用户级安装根（`$PLANNERS_MODULES_INSTALL_DIR` → `$PLANNERS_MODULES_HOME` → 默认 `~/.planners-modules/<模组名>`）
-
-前三条未命中时自动 `git clone --depth 1` 至第 4 条（库外用户目录）。如需禁用联网自动拉取（只报错不安装）：
-
-```bash
-PLANNERS_NO_AUTO_INSTALL=1 node scripts/lib/planners-modules.mjs --check
-```
-
-| 环境变量 | 作用 |
-| --- | --- |
-| `PLANNERS_MODULES_HOME` | 指定已有模组根目录（也兼作默认安装落点） |
-| `PLANNERS_MODULES_INSTALL_DIR` | 仅指定自动安装的目标根目录 |
-| `PLANNERS_MODULES_REF` | 指定要锁定的 tag 或分支 |
-| `PLANNERS_NO_AUTO_INSTALL=1` | 只报缺项并打印手动安装命令 |
-
-### 开发与自检
+- **四个单向权威接口**：`execution-brief.json` → `analysis-results.json` → `findings-ledger.json` → `judgment-ledger.json`，最后 `report-spec.json` 只引用 ID，不在报告阶段重新计算。
+- **任务分档**：`Quick`（单表低风险描述/比较）、`Standard`（多维跨表/正式 HTML，增加 `relation-map` / `analytical-views` 与规范化数据包）、`Deep`（分类/推断/驱动/因果/预测，加载专项 Gate）。
+- **CP0 人工硬门槛**：生成 `execution-brief.json` 后停止并等待用户批准，确认范围写入报告方法章节，并用 `node scripts/validate_run.mjs RUN_DIRECTORY --stage design` 校验。
+- **公共模组解析（`scripts/lib/planners-modules.mjs`）**：本 Skill 仅解析并消费 `planners-fact-check`（负责 `source-index/2.1.0` 数据快照登记），按以下顺序查找（只解析、不自动克隆）：
+  1. `$PLANNERS_MODULES_HOME/planners-fact-check`
+  2. 祖先目录下的平铺兄弟 `<skills-root>/planners-fact-check` 或 monorepo 分类目录
+  3. `$PLANNERS_MODULES_INSTALL_DIR/planners-fact-check` 或 `~/.planners-modules/planners-fact-check`
 
 ```bash
-node scripts/validate_skill.mjs             # 结构与陈旧引用检查
-node scripts/test_contracts.mjs
-node scripts/test_report_pipeline.mjs
-node scripts/test_chart_types.mjs
-node scripts/test_no_review_surface.mjs     # 校验「CP0 留在对话、禁止调用 planners-review-core」
-node scripts/lib/planners-modules-install.test.mjs
+# 检查 planners-fact-check 模组解析是否就绪
+node scripts/lib/planners-modules.mjs --check
+
+# 查看或运行校验与渲染入口
+node scripts/validate_run.mjs <RUN_DIRECTORY> --stage design
+node scripts/render_run.mjs <RUN_DIRECTORY>
 ```
 
 ### 目录结构
@@ -153,22 +122,34 @@ planners-quanti-box/
 └── stages/              # 00–07 分阶段工作流
 ```
 
+### 回归测试
+
+```bash
+node scripts/validate_skill.mjs             # 结构与陈旧引用检查
+node scripts/test_contracts.mjs
+node scripts/test_report_pipeline.mjs
+node scripts/test_chart_types.mjs
+node scripts/test_no_review_surface.mjs     # 校验「CP0 留在对话、禁止调用 planners-review-core」
+node scripts/lib/planners-modules.test.mjs
+```
+
 </details>
 
 ---
 
 ## 品牌边界、开源协议与商业合作
 
-- **许可协议**：以 [AGPL-3.0-only](LICENSE) 开源发布，允许商业使用；若对外提供修改版或网络服务，须按协议公开对应源码。
+- **许可协议**：以 [AGPL-3.0-only](LICENSE) 发布，允许商业使用；若对外提供修改版或网络服务，须按协议公开对应源码。
 - **署名与商标**：请保留 [NOTICE](NOTICE) 中的作者与来源信息；Skill 内部来源识别默认不写入最终客户交付物。修改或衍生版本请标注 fork 且不得暗示官方背书，详见 [TRADEMARK.md](TRADEMARK.md)。
 - **商业支持**：企业数据决策流程定制、私有部署或闭源授权，请联系 `Lawyif@163.com` 或访问 [demyth.info](https://demyth.info)，详见 [COMMERCIAL.md](COMMERCIAL.md)。
 
 ## 相关项目
 
 - [Planners Quali Box](https://github.com/thePlannerIvan/planners-quali-box) —— 访谈、评论与文本语料的定性洞察分析
-- [Planners Source Index](https://github.com/thePlannerIvan/planners-source-index) —— 数据快照登记与覆盖盲区账本
-- [Planners Report Kit](https://github.com/thePlannerIvan/planners-report-kit) —— 单文件离线 HTML 报告装配引擎
+- [Planners Fact Check](https://github.com/thePlannerIvan/planners-fact-check) —— 数据快照登记与事实核查底座
+- [Planners Proposal](https://github.com/thePlannerIvan/planners-proposal) —— 商业提案策略共创与 Storyline 工作台
+- [Planners Bypage](https://github.com/thePlannerIvan/planners-bypage) —— 逐页 PPT 文案、配图与核查工作台
 
-## English summary
+## English Summary
 
-Planners Quanti Box turns structured spreadsheets and tables into reproducible quantitative decisions. It inspects data viability, requires explicit approval of an analysis brief before computing, prevents unwarranted causal claims, keeps results/findings/judgments separately traceable, and renders an offline single-file HTML report.
+Planners Quanti Box turns structured spreadsheets and tables into reproducible quantitative decisions. It inspects data viability, requires explicit approval of an analysis brief before computing, prevents unwarranted causal claims, keeps results, findings, and judgments separately traceable, and renders an offline single-file HTML report.

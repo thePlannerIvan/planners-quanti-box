@@ -1,13 +1,11 @@
 #!/usr/bin/env node
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { moduleScript } from './lib/planners-modules.mjs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from './lib/data.mjs';
 import { loadAndValidateSchema } from './lib/schema.mjs';
+import { assembleReport } from './lib/report-assembly.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 if (!args._[0] || !args.output || !args.judgments || !args.findings || !args.brief) {
@@ -394,18 +392,32 @@ try {
   const metrics=compileMetrics(spec,results);
   const templatePath=args.template??path.resolve(here,'../assets/report-shell.html');
   const fingerprints=`<meta name="quanti-spec-sha256" content="${sha256(specText)}"><meta name="quanti-results-sha256" content="${sha256(resultsText)}"><meta name="quanti-findings-sha256" content="${sha256(findingsText)}"><meta name="quanti-judgments-sha256" content="${sha256(judgmentsText)}"><meta name="quanti-brief-sha256" content="${sha256(briefText)}">`;
-  // 装配归公共件 planners-report-kit（落点、水印、未解析就不写盘）；本 Skill 保留骨架与图表。
-  // 内容可能很大（内联 SVG），所以走临时文件而不是命令行参数。
-  const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'quanti-report-'));
-  const contentPath=path.join(scratch,'content.html'),mapPath=path.join(scratch,'placeholders.json');
-  fs.writeFileSync(contentPath,renderSpec(spec,metrics,judgmentMap,findingMap,results),'utf8');
-  fs.writeFileSync(mapPath,JSON.stringify({REPORT_FINGERPRINTS:fingerprints,TITLE:esc(spec.title)}),'utf8');
-  const kit=moduleScript('planners-report-kit','scripts/render-report.mjs');
-  const assembled=spawnSync(process.execPath,[kit,'--frame',templatePath,'--content',contentPath,'--placeholders',mapPath,'--out',path.resolve(args.output)],{encoding:'utf8'});
-  fs.rmSync(scratch,{recursive:true,force:true});
-  process.stdout.write(assembled.stdout??'');
-  if(assembled.status!==0){process.stderr.write(assembled.stderr??'');process.exit(assembled.status??1);}
-  fs.mkdirSync(path.dirname(path.resolve(args.output)),{recursive:true});
+  const outputPath=path.resolve(args.output);
+  if (!fs.existsSync(templatePath)) throw new Error(`找不到骨架：${templatePath}`);
+  const assembled = assembleReport({
+    frameHtml: fs.readFileSync(templatePath, 'utf8'),
+    contentHtml: renderSpec(spec, metrics, judgmentMap, findingMap, results),
+    placeholders: { REPORT_FINGERPRINTS: fingerprints, TITLE: esc(spec.title) },
+    outPath: outputPath,
+  });
+  if (!assembled.valid) {
+    const payload = assembled.error === 'external_dependency'
+      ? { valid: false, error: assembled.error, externals: assembled.externals, written: false }
+      : { valid: false, error: assembled.error, unresolved: assembled.unresolved, written: false };
+    console.log(JSON.stringify(payload, null, 2));
+    if (assembled.error === 'external_dependency') {
+      console.error(`外部依赖：${assembled.externals.map((e) => e.message).join(' / ')} —— report.html 未写盘`);
+    } else {
+      console.error(`未解析的占位符：${assembled.unresolved.join(' ')} —— report.html 未写盘`);
+    }
+    process.exit(1);
+  }
+  console.log(JSON.stringify({
+    valid: true,
+    out: assembled.out,
+    bytes: assembled.bytes,
+    watermark: assembled.watermark,
+  }, null, 2));
   if(args.markdown){fs.mkdirSync(path.dirname(path.resolve(args.markdown)),{recursive:true});fs.writeFileSync(args.markdown,renderMarkdown(spec,metrics,findingMap),'utf8');}
   console.log(`Rendered ${spec.sections.length} section(s), ${judgmentIds.length} judgment(s), ${Object.keys(metrics).length} metric(s), confirmed method ${brief.method_plan.primary_method} -> ${args.output}`);
 } catch(error){console.error(error.message);process.exit(1);}

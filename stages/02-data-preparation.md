@@ -36,7 +36,7 @@
 
 重复、转换和导出优先用 `qsv`；复杂且需要复用时写项目脚本。只有处理决定会实质改变样本或结论时才请用户决定，并展示两种处理对行数和主指标的影响。
 
-对同一原始数据只完整解析一次。单文件运行 `node scripts/normalize_data.mjs INPUT --output RUN_DIRECTORY/normalized-dataset.jsonl`；多文件直接依次传入，不为拼表临时写规范化脚本。若存在跨文件实体重复，增加 `--entity-key FIELD --canonical-policy first|group-entity|keep-all`，生成 `duplicate_entity`、`canonical_sample` 和 manifest 中的重复摘要。
+对同一原始数据只完整解析一次。单文件运行 `node scripts/normalize_data.mjs INPUT --output RUN_DIRECTORY/normalized-dataset.jsonl --provenance primary|secondary|press|summary`；多文件直接依次传入，不为拼表临时写规范化脚本。若存在跨文件实体重复，增加 `--entity-key FIELD --canonical-policy first|group-entity|keep-all`，生成 `duplicate_entity`、`canonical_sample` 和 manifest 中的重复摘要。
 
 `canonical-policy` 必须由分析单位决定，而不是为了得到更好看的结果：跨来源总体分析通常使用 `first`；来源内曝光分析通常使用 `group-entity`；只有研究问题本来就在计数重复曝光时才用 `keep-all`。合并总体图只能读取 `canonical_sample=true`，或在图表分母中明确声明加权规则。
 
@@ -44,9 +44,9 @@
 
 Standard / Deep 产出 `dataset-manifest.json`，它登记一个或多个类型化规范表的相对路径、哈希、行数和观察单位，并用 `source_snapshot_sha256` 绑定 CP0 profile。使用 `normalize_data.mjs` 时传入 `--source-snapshot PROFILE_SHA256`。Stage 3 只能读取 manifest 中位于 run directory 内且哈希匹配的表；Quick 可直接绑定原数据快照，不强制造规范化副本。
 
-`normalize_data.mjs` **同时产出 `source-index.json`**（公共件 `planners-source-index` 的 `source-index/2.0.0`）：这是**文件级**账目 —— 每个输入的原文件哈希与字节数、覆盖状态、以及它在规范化表里的行区间。它与 manifest 的**表级**账目（行数、观察单位）各管一层，`validate_run.mjs` 校验两者的一跳对应。
+`normalize_data.mjs` **同时产出 `source-index.json`**（调用公共底座 `planners-fact-check` 的 `scripts/source-index.mjs` 写入与校验 `source-index/2.1.0`）：这是**文件级**账目 —— 每个输入的原文件哈希与字节数、来源等级（`--provenance primary|secondary|press|summary`，非 `unread` 时必填，绝不静默默认 `primary`）、覆盖状态、以及它在规范化表里的行区间。它与 manifest 的**表级**账目（行数、观察单位）各管一层，`validate_run.mjs` 校验两者的一跳对应。
 
-**输入没有整份读入时**（只取一张 Sheet、只抽样、或明确排除），必须声明：`--coverage-status partial|sampled` 配 `--coverage-scope`（实际读到哪）与 `--impact`（会让哪些判断不成立）。**这是「没读到的部分」在这一家唯一的落点** —— 过去它完全没有这个字段，下游会把部分覆盖当成全量。同时要交 `--blind-spots <file.json>`：每个非 full 的输入一条 `{input, reason, impact_if_incomplete}`，写进 `source-index` 的 `blind_spots`。不交的话 `normalize_data.mjs` 直接失败、不写索引，不会留到 `validate_run` 才红。
+**输入没有整份读入时**（只取一张 Sheet、只抽样、或明确排除），必须声明：`--coverage-status partial|sampled` 配 `--coverage-scope`（实际读到哪）与 `--impact`（会让哪些判断不成立）。**这是「没读到的部分」在这一家唯一的落点** —— 过去它完全没有这个字段，下游会把部分覆盖当成全量。同时要交 `--blind-spots <file.json>`：每个非 full 的输入一条 `{input, scope, reason, impact}`，写进 `source-index` 的 `blind_spots`。不交或缺字段时 `normalize_data.mjs` 直接失败、不写索引，不会留到 `validate_run` 才红。
 
 ## 完成标准
 
