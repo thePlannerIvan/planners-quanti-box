@@ -4,7 +4,7 @@
   "type": "object",
   "required": ["schema_version", "input", "snapshot", "row_count", "column_count", "columns"],
   "properties": {
-    "schema_version": { "const": "1.1" },
+    "schema_version": { "enum": ["1.1", "2.0"] },
     "input": { "type": "string" },
     "snapshot": {
       "type": "object",
@@ -26,10 +26,37 @@
           "name": { "type": "string" },
           "non_null": { "type": "integer", "minimum": 0 },
           "missing": { "type": "integer", "minimum": 0 },
-          "inferred_type": { "enum": ["number", "string"] }
+          "inferred_type": { "enum": ["number", "percent", "date", "boolean", "string"] },
+          "mixed_scale": { "type": "boolean" }
         },
         "additionalProperties": true
       }
+    },
+    "viability": {
+      "type": "object",
+      "required": ["status", "zero_variance_columns", "single_value_columns", "findings", "data_needed"],
+      "properties": {
+        "status": { "enum": ["ok", "warning", "fatal"] },
+        "zero_variance_columns": { "type": "array", "items": { "type": "string" } },
+        "single_value_columns": { "type": "array", "items": { "type": "string" } },
+        "mixed_scale_columns": { "type": "array", "items": { "type": "string" } },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["code", "severity", "message"],
+            "properties": {
+              "code": { "type": "string", "minLength": 1 },
+              "severity": { "enum": ["fatal", "warning"] },
+              "column": { "type": ["string", "null"] },
+              "message": { "type": "string", "minLength": 1 }
+            },
+            "additionalProperties": true
+          }
+        },
+        "data_needed": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": true
     }
   },
   "additionalProperties": true

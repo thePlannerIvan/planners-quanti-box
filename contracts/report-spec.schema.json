@@ -1,12 +1,26 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Planners Quanti Box report spec v3",
+  "title": "Planners Quanti Box unified report spec v3.1",
   "type": "object",
-  "required": ["title", "tier", "metrics", "hero", "sections", "methodology"],
+  "required": [
+    "schema_version",
+    "context_id",
+    "title",
+    "tier",
+    "metrics",
+    "facts",
+    "judgments",
+    "hero",
+    "sections",
+    "methodology"
+  ],
   "properties": {
+    "schema_version": { "enum": ["3.1", "4.0"] },
+    "context_id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
     "title": { "type": "string", "minLength": 1 },
     "subtitle": { "type": "string" },
     "tier": { "enum": ["quick", "standard", "deep"] },
+    "confirmation_scope": { "type": "string", "minLength": 1 },
     "meta": { "type": "object", "additionalProperties": { "type": ["string", "number"] } },
     "metrics": {
       "type": "object",
@@ -26,9 +40,87 @@
         "additionalProperties": false
       }
     },
+    "facts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["fact_id", "type", "robustness_status", "title", "text", "result_refs", "source", "limitations"],
+        "properties": {
+          "fact_id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
+          "type": { "enum": ["fact", "interpretation", "hypothesis", "recommendation"] },
+          "robustness_status": { "enum": ["verified", "conditional", "exploratory", "failed"] },
+          "title": { "type": "string", "minLength": 1 },
+          "text": { "type": "string", "minLength": 1 },
+          "result_refs": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" }
+          },
+          "source": { "type": "string", "minLength": 1 },
+          "limitations": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "evidence_refs": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "evidence_level": { "enum": ["descriptive", "comparative", "associational", "inferential", "causal"] }
+        },
+        "additionalProperties": false
+      }
+    },
+    "judgments": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "judgment_id",
+          "title",
+          "fact_refs",
+          "result_refs",
+          "interpretation",
+          "decision_change",
+          "counterevidence",
+          "limitation",
+          "claim_status",
+          "action_status"
+        ],
+        "properties": {
+          "judgment_id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
+          "title": { "type": "string", "minLength": 1 },
+          "fact_refs": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" }
+          },
+          "result_refs": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" }
+          },
+          "interpretation": { "type": "string", "minLength": 1 },
+          "decision_change": { "type": "string", "minLength": 1 },
+          "counterevidence": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "limitation": { "type": "string", "minLength": 1 },
+          "claim_status": { "enum": ["verified", "conditional", "exploratory"] },
+          "action_status": { "enum": ["direct", "test-first", "data-needed", "no-action"] },
+          "action": { "type": "string", "minLength": 1 },
+          "classification_dependent": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    },
     "hero": {
       "type": "object",
-      "required": ["judgment_id", "headline", "answer", "evidence", "action_status", "conclusions"],
+      "required": ["judgment_id", "answer", "evidence", "conclusions"],
       "properties": {
         "judgment_id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
         "eyebrow": { "type": "string" },
@@ -37,15 +129,29 @@
         "evidence": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "type": "string", "minLength": 1 } },
         "action_status": { "enum": ["direct", "test-first", "data-needed", "no-action"] },
         "action": { "type": "string", "minLength": 1 },
-        "limitation": { "type": "string" },
-        "kpis": { "type": "array", "maxItems": 4 },
+        "limitation": { "type": "string", "minLength": 1 },
+        "kpis": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "required": ["label"],
+            "properties": {
+              "label": { "type": "string", "minLength": 1 },
+              "metric": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
+              "value": { "type": ["string", "number"] },
+              "note": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        },
         "conclusions": {
           "type": "array",
           "minItems": 1,
           "maxItems": 3,
           "items": {
             "type": "object",
-            "required": ["judgment_id", "title", "target"],
+            "required": ["judgment_id", "target"],
             "properties": {
               "judgment_id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
               "title": { "type": "string", "minLength": 1 },
@@ -63,7 +169,7 @@
       "minItems": 1,
       "items": {
         "type": "object",
-        "required": ["id", "title", "judgment_id"],
+        "required": ["id", "judgment_id"],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
           "judgment_id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
@@ -71,11 +177,16 @@
           "title": { "type": "string", "minLength": 1 },
           "lede": { "type": "string" },
           "appendix": { "type": "boolean" },
-          "finding_refs": {
+          "fact_refs": {
             "type": "array",
             "minItems": 1,
             "uniqueItems": true,
             "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" }
+          },
+          "evidence_refs": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
           },
           "charts": {
             "type": "array",
@@ -84,7 +195,15 @@
               "required": ["view_id", "type", "title", "reading_guide", "result_refs", "source", "denominator", "data_ref"],
               "properties": {
                 "view_id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
-                "type": { "enum": ["bar", "line", "dot", "diverging-bar", "scatter", "dumbbell", "stacked-bar", "normalized-stacked-bar", "heatmap", "histogram", "ecdf", "box", "interval", "strip", "small-multiple-line", "slope", "bubble", "quadrant"] },
+                "type": {
+                  "enum": [
+                    "bar", "line", "dot", "diverging-bar", "scatter", "dumbbell",
+                    "stacked-bar", "normalized-stacked-bar", "heatmap", "histogram",
+                    "ecdf", "box", "interval", "strip", "small-multiple-line",
+                    "slope", "bubble", "quadrant",
+                    "waterfall", "funnel", "combo-bar-line", "grouped-bar"
+                  ]
+                },
                 "kicker": { "type": "string" },
                 "title": { "type": "string", "minLength": 1 },
                 "subtitle": { "type": "string" },
@@ -98,7 +217,12 @@
                   },
                   "additionalProperties": false
                 },
-                "result_refs": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" } },
+                "result_refs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" }
+                },
                 "alt": { "type": "string" },
                 "unit": { "type": "string" },
                 "digits": { "type": "integer", "minimum": 0, "maximum": 6 },
@@ -109,6 +233,8 @@
                 "note": { "type": "string" },
                 "benchmark": { "type": "number" },
                 "benchmark_label": { "type": "string" },
+                "x_benchmark": { "type": "number" },
+                "y_benchmark": { "type": "number" },
                 "highlight": { "type": "string" },
                 "x_label": { "type": "string" },
                 "y_label": { "type": "string" },
@@ -117,9 +243,19 @@
               "additionalProperties": true
             }
           },
-          "table": { "type": "object" }
+          "table": {
+            "type": "object",
+            "required": ["columns", "rows"],
+            "properties": {
+              "title": { "type": "string", "minLength": 1 },
+              "columns": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+              "rows": { "type": "array", "minItems": 1, "items": { "type": "array", "minItems": 1 } },
+              "note": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
         },
-        "additionalProperties": true
+        "additionalProperties": false
       }
     },
     "methodology": {
@@ -135,8 +271,8 @@
         "additionalProperties": false
       }
     },
-    "next_steps": { "type": "array" },
+    "next_steps": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "footer": { "type": "string" }
   },
-  "additionalProperties": true
+  "additionalProperties": false
 }

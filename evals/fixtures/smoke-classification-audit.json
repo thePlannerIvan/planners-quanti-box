@@ -1,0 +1,58 @@
+{
+  "schema_version": "2.0",
+  "sample_plan": "每类分层抽取边界与随机样本，执行两轮独立语义复核并记录 row_id 修正前后变化。",
+  "agreement_threshold": 0.85,
+  "review_rounds": [
+    {
+      "round": 1,
+      "summary": "首轮抽检发现 1 条边界样本需调整归类规则。",
+      "sampled_rows": [
+        {
+          "row_id": "r_smoke_0001",
+          "initial_label": "种草",
+          "reviewed_label": "测评",
+          "agreed": false,
+          "note": "含横向参数对比，首轮误判为普通种草"
+        },
+        {
+          "row_id": "r_smoke_0002",
+          "initial_label": "开箱",
+          "reviewed_label": "开箱",
+          "agreed": true,
+          "note": "语义清晰，一致"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "summary": "修正规则后第二轮抽检全部一致。",
+      "sampled_rows": [
+        {
+          "row_id": "r_smoke_0003",
+          "initial_label": "测评",
+          "reviewed_label": "测评",
+          "agreed": true,
+          "note": "修正后边界清晰，复核一致"
+        },
+        {
+          "row_id": "r_smoke_0004",
+          "initial_label": "种草",
+          "reviewed_label": "种草",
+          "agreed": true,
+          "note": "复核一致"
+        }
+      ]
+    }
+  ],
+  "revision_delta": {
+    "changed_rows": 1,
+    "total_rows": 8,
+    "share_changed": 0.125,
+    "class_shift_summary": "规则修正后 1/8 样本从种草调整为测评，主排序未翻转。"
+  },
+  "disagreements": ["r_smoke_0001：含对比数据的种草笔记与测评边界需以是否出现显式对比维度判定"],
+  "baseline_alignment": {
+    "has_baseline": false
+  },
+  "status": "passed"
+}

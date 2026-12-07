@@ -89,21 +89,27 @@ npx skills add https://github.com/thePlannerIvan/planners-quanti-box --skill pla
 
 ### 权威接口、任务分档与 CP0 门槛
 
-- **四个单向权威接口**：`execution-brief.json` → `analysis-results.json` → `findings-ledger.json` → `judgment-ledger.json`，最后 `report-spec.json` 只引用 ID，不在报告阶段重新计算。
-- **任务分档**：`Quick`（单表低风险描述/比较）、`Standard`（多维跨表/正式 HTML，增加 `relation-map` / `analytical-views` 与规范化数据包）、`Deep`（分类/推断/驱动/因果/预测，加载专项 Gate）。
-- **CP0 人工硬门槛**：生成 `execution-brief.json` 后停止并等待用户批准，确认范围写入报告方法章节，并用 `node scripts/validate_run.mjs RUN_DIRECTORY --stage design` 校验。
-- **公共模组解析（`scripts/lib/planners-modules.mjs`）**：本 Skill 仅解析并消费 `planners-fact-check`（负责 `source-index/2.1.0` 数据快照登记），按以下顺序查找（只解析、不自动克隆）：
+- **四件核心产物 + 轻量 `plan.json`**：`source-index.json`（Standard/Deep 必选，`source-index/2.1.0`）→ `dataset-manifest.json` → `analysis-results.json`（脚本直出并绑定 `computation_trace` 哈希）→ 统一 `report-spec.json`（显式分离 `facts[]`、`judgments[]`、`sections[]`），单源一次编译 22 种出版级内联 SVG 图表的离线 HTML 与完整 Markdown。
+- **任务分档**：`Quick`（单表低风险描述/比较）、`Standard`（多维跨表规范化 + 来源台账 + 正式 HTML）、`Deep`（分类、推断、驱动、因果或预测，加载专项 Gate）。
+- **CP0 人工硬门槛**：先跑 `quanti.mjs inspect` 过证据可用性熔断，对话确认后写 `plan.json`（含一句话确认范围 `confirmation_scope`）并运行 `node scripts/quanti.mjs check <RUN_DIRECTORY> --stage design`。
+- **公共模组解析（`scripts/lib/planners-modules.mjs`）**：本 Skill 仅解析并消费 `planners-fact-check`（负责 `source-index/2.1.0` 数据快照登记与 `verified_analysis` 交接），按以下顺序查找（只解析、不自动克隆）：
   1. `$PLANNERS_MODULES_HOME/planners-fact-check`
   2. 祖先目录下的平铺兄弟 `<skills-root>/planners-fact-check` 或 monorepo 分类目录
   3. `$PLANNERS_MODULES_INSTALL_DIR/planners-fact-check` 或 `~/.planners-modules/planners-fact-check`
 
 ```bash
+# 查看主 CLI 与全部子命令帮助
+node scripts/quanti.mjs --help
+
 # 检查 planners-fact-check 模组解析是否就绪
 node scripts/lib/planners-modules.mjs --check
 
-# 查看或运行校验与渲染入口
-node scripts/validate_run.mjs <RUN_DIRECTORY> --stage design
-node scripts/render_run.mjs <RUN_DIRECTORY>
+# 标准校验、单源渲染与无头 Chromium 烟测
+node scripts/quanti.mjs check <RUN_DIRECTORY> --stage design
+node scripts/quanti.mjs check <RUN_DIRECTORY> --stage preflight
+node scripts/quanti.mjs render <RUN_DIRECTORY>
+node scripts/quanti.mjs check <RUN_DIRECTORY> --stage final
+node scripts/quanti.mjs visual-smoke <RUN_DIRECTORY>
 ```
 
 ### 目录结构
@@ -111,26 +117,22 @@ node scripts/render_run.mjs <RUN_DIRECTORY>
 ```text
 planners-quanti-box/
 ├── SKILL.md
+├── GLOSSARY.md          # 领域词表与禁用同义词
 ├── agents/openai.yaml
 ├── assets/report-shell.html
-├── contracts/           # data-profile / execution-brief / results / findings / judgments 契约
-├── evals/               # 回归测试、中英文配对评估清单
+├── contracts/           # data-profile / plan / dataset-manifest / analysis-results / report-spec / classification-audit
+├── evals/               # 唯一回归入口 run.mjs、fixtures 与场景评测清单
 ├── methods/             # 方法注册表、决策配方与经验注册表
 ├── playbooks/           # 9 个分析方法族的执行手册
-├── references/          # 图表选型、因果证据门、问卷质量门与判断语言
-├── scripts/             # 数据体检与规范化、报告装配与校验
-└── stages/              # 00–07 分阶段工作流
+├── references/          # 22 图表选型、5 套统计模板、领域包、因果/问卷门禁与判断语言
+├── scripts/             # 唯一深模块主 CLI (quanti.mjs) 与 lib/ (charts/inspect/normalize/compute/check/render/visual-smoke)
+└── stages/              # 01–04 精炼按需阶段参考
 ```
 
 ### 回归测试
 
 ```bash
-node scripts/validate_skill.mjs             # 结构与陈旧引用检查
-node scripts/test_contracts.mjs
-node scripts/test_report_pipeline.mjs
-node scripts/test_chart_types.mjs
-node scripts/test_no_review_surface.mjs     # 校验「CP0 留在对话、禁止调用 planners-review-core」
-node scripts/lib/planners-modules.test.mjs
+node evals/run.mjs       # 唯一回归总入口（涵盖全部 9 套测试，含 scripts/test_no_review_surface.mjs 防内置桥守卫）
 ```
 
 </details>

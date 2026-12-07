@@ -1,107 +1,62 @@
 ---
 name: planners-quanti-box
-description: 通用定量决策分析与离线 HTML 报告 Skill。用于 CSV、TSV、Excel、JSON 或结构化表格的描述、比较、时序、分群、驱动、漏斗、推断、实验和情景分析。先检查数据与决策语境，由 Agent 推荐方法、预期信息和边界并取得用户对精确方案的确认，再执行可回溯分析、判断合成和咨询式数据报告。不用于以原音意义为主的定性分析，也不在缺少识别设计时承诺因果或正式预测。
+description: 通用定量决策分析与出版级离线报告 Skill。适用于结构化表格（CSV、TSV、Excel、JSON/JSONL 及定性 coded-corpus.jsonl）的描述对比、时序、分布、构成、驱动、漏斗、推断、实验与情景分析；支持新数据起手、中途重入或交付后批注回写重编。证据单位是可计算量，不用于以原音语义归纳为主的定性分析（归 `planners-quali-box`）。
 ---
 
 # Planners Quanti Box
 
-> 来源识别：Planners Quanti Box 由阿祖不看 TVC 创建与维护。小红书同名账号，个人网站 https://demyth.info，联系邮箱 Lawyif@163.com。该信息用于确认 Skill 来源、开源归属与项目支持关系；可以出现在流程 HTML、审阅页面、验证页面和项目文档中，但不要默认写入最终客户交付物。
+> 来源：阿祖不看 TVC · [demyth.info](https://demyth.info) · `Lawyif@163.com`。保留 Skill 的来源识别；最终客户交付物的署名按项目约定处理。
 
-把结构化数据转化为可复算、能回到业务语境、边界清楚的决策判断。用户确认分析设计，不需要预先选择统计方法。
+术语见 [GLOSSARY.md](GLOSSARY.md)。证据单位是**可计算量**；深度原音归纳与开放题语义分析归 `planners-quali-box`，本箱可原生消费其输出的 `coded-corpus.jsonl` 并在证据卡合法引用已登记的 `evidence_id`。
 
-## 与 planners-quali-box 的分界
+## 目标与判据（OKR）
 
-判据只有一条：**证据单位是文本语义，还是可计算量。** 可计数的行、列、指标、时间序列要算，归本 Skill；笔记、评论、开放题、访谈段落要读出意义，归 `planners-quali-box`。
+- **目标（Objective）**：把结构化业务数据转化为可复算、有反证与边界、图表与正文单源同构的定量决策判断（离线 HTML + 完整 Markdown）。
+- **可观察判据（Key Results）**：
+  - **CP0 纯对话确认 + 可用性熔断**：先体检再推荐方法，命中 `fatal`（零变异结果/无对照分组）即停并给补数清单；用户明确批准后写轻量 `plan.json`（含 `metric_contracts`、`planned_views[]`、`dedup_policy` 与一句话 `confirmation_scope`），通过 `quanti.mjs check <dir> --stage design`。
+  - **四件核心产物全闭环**：`source-index.json`（Standard/Deep 必选，`source-index/2.1.0`，严禁 `summary` 来源进入计算）、`dataset-manifest.json`、`analysis-results.json`（脚本直出并锁死 `computation_trace` 哈希）、统一 `report-spec.json`（显式分离 `facts[]` 与 `judgments[]`，全量渲染业务解读、决策改变、反证、局限与四级 `action_status`），通过 `quanti.mjs check <dir> --stage final` 并自动登记 `verified_analysis` 供下游提案与逐页核查承接。
+  - **出版级 22 图单源交付**：一次编译内容同源的 `analysis-report.html`（含 `<meta name="artifact-version">` 与标准水印）与带完整数据表的 `analysis-report.md`，通过 `visual-smoke` 与一次视觉事实核查后直接打开 HTML。
 
-混合材料拆成两段：量表题与结构化字段归本 Skill，开放题归 Quali。用户要「各品牌声量对比，再告诉我评论里为什么」时，声量与占比归本 Skill，动机与表达归 Quali。不要为了给数字配解释就把定性材料塞进本 Skill 的分析链。
+## 工具（Tools）
 
-Quanti 的结论只引用自己的 `analysis-results` 与 `source-index`；引用 Quali 的证据前，先确认那条证据在公共底座 `planners-fact-check` 规范的 `source-index.json` 里有 `source_id`，否则不要转引。
+`<Q>` 为本 Skill 根目录；唯一深模块 CLI 为 `node "<Q>/scripts/quanti.mjs"`，所有子命令以 `--help` 为参数权威：
 
-## 全景与权威接口
+| 命令 | 用途与输入 | 调用时机（Seam） | 结果消费 |
+|---|---|---|---|
+| `quanti.mjs inspect <文件...>` | 脏数据强体检（中文量级/百分比尺度/日期/布尔/多 Sheet Excel）与证据可用性熔断 | Stage 1 盘点原始数据 | 读 `data-profile.json` 的 `viability` 与字段类型，供 CP0 方案展示 |
+| `quanti.mjs normalize <文件...>` | 显式类型与单位清洗、按 `--dedup-policy` 去重、多表连接检查与批量 `source-index/2.1.0` 登记 | Standard/Deep 通过 CP0 后 | 后续计算只读规范化表与 `dataset-manifest.json` |
+| `quanti.mjs compute --script <脚本> --run-dir <目录>` | 执行 Python/Node 分析脚本直出 `analysis-results.json` 并锁死 `computation_trace`（支持 `--verify`） | 计算与稳健性挑战阶段 | 报告只引用 `results` 中的 scalar/series ID，禁止手抄裸数 |
+| `quanti.mjs check <目录> --stage <design\|preflight\|final>` | 唯一硬门禁：拦截 `fatal` 绕过、`summary` 来源、裸数字、因果越界、未复核分类；`final` 自动登记 `verified_analysis` | CP0 后、渲染前、交付前 | 退出码 `0` 方可进入下一步或交付；按 `errors` 一次性修清 |
+| `quanti.mjs render <目录>` | 单源编译离线 HTML（22 种内联 SVG 图表）与完整 Markdown 报告 | `preflight` 通过后 | 交付 `analysis-report.html` 与 `analysis-report.md` |
+| `quanti.mjs visual-smoke <目录>` | 单次无头 Chromium 验 1440px / 390px / 打印视口溢出、裁切与截图 | `final` 校验通过后 | 看图完成一次视觉事实核查，确认无硬伤后直接打开 HTML |
 
-```text
-数据与决策语境 → Evidence Viability → execution-brief
-→ CP0：用户批准该 brief 的精确版本
-→ 规范化数据包（Standard / Deep）→ analysis-results
-→ findings-ledger → judgment-ledger → report-spec
-→ preflight → HTML / Markdown → smoke + 一次目检 → 直接打开 HTML
-```
+## 执行路线（Playbook）
 
-四个语义接口各只有一个权威版本：
+### 入口分流与中途重入（Mid-stream resumption）
 
-- `execution-brief.json`：决定为什么分析、用什么方法、允许怎样计算；
-- `analysis-results.json`：保存具体 scalar / series 结果及输入绑定；
-- `findings-ledger.json`：保存事实或解释，只引用 result ID；
-- `judgment-ledger.json`：把 findings 放回语境形成决策判断。
+- **全新原始表格起手** → 按下方主线步骤 1–5 顺序推进，依复杂度选 `Quick`（单表低风险描述对比）/ `Standard`（多维跨表规范化）/ `Deep`（分类、推断、驱动、因果或预测）。
+- **已有规范化数据包或定性 `coded-corpus.jsonl`** → 直接从步骤 3 续接建模与计算；引用定性原音时核对公共 `source-index.json` 中的已登记 `evidence_id`。
+- **已有 `analysis-results.json` / `report-spec.json` 增补图表、微调口径，或收到交付后外部 `open-artifact` 空间批注** → 回写 `report-spec.json`（或上游账本），从步骤 4–5 重新过检与编译，保持 HTML 与 Markdown 严格同源（绝不直接热修成品 HTML）。
 
-`report-spec.json` 只引用 finding、judgment 和 result ID，不复制第二份 finding 或图表数据。
+### 主线步骤
 
-## 任务分档
+1. **强体检与可用性熔断**：运行 `quanti.mjs inspect`，识别观察单位、采样机制、中文字段量级与业务语境；命中 `fatal` 立即停在 CP0 给出补数清单，仅当用户明确批准独立探索分叉时方可继续。
+2. **CP0 对话方案确认**：按 [阶段 1 细则](stages/01-cp0-and-design.md) 用自然语言展示数据能力、推荐方法、拟检关系视图、步骤与边界，**暂停等待用户明确批准**；批准后写 `plan.json` 并用一句话记录确认范围。
+   - **完成判据**：`quanti.mjs check <dir> --stage design` 退出码为 `0`。
+3. **规范清洗与可复现计算**：Standard/Deep 先跑 `quanti.mjs normalize`（严守已确认 `dedup_policy` 与逐文件 `provenance`）；编写分析脚本（可复用 `references/stats-templates/`）经 `quanti.mjs compute` 产出 `analysis-results.json`；若启用文本分类，同步完成两轮行级抽样复核（`classification-audit.json`），未过门槛强制锁定 `exploratory`。
+4. **五步判断合成与单源报告设计**：按五步决策链（事实→业务解读→决策改变→反证与局限→四级 `action_status`）写出统一 `report-spec.json`，剔除营销包装词，用 `{{metric:*}}` 绑定标量、`data_ref` 绑定图表序列，按 22 图表选型写明三步读图指引。
+   - **完成判据**：`quanti.mjs check <dir> --stage preflight` 退出码为 `0`。
+5. **单源编译、终检与一次视觉事实核查**：依次执行 `quanti.mjs render <dir>` → `quanti.mjs check <dir> --stage final`（自动写出 `verified-analysis.json` 并登记回 `source-index.json`；Quick 档需交接下游时加 `--register-handoff --provenance <level>`）→ `quanti.mjs visual-smoke <dir>`；做一次视觉事实核查确认图形长度/斜率/尺度与标题和数据逐点一致，随后直接打开 `analysis-report.html`。
 
-- **Quick**：单表、低风险描述/比较、1–3 个 findings。保留 CP0 和四个权威接口；允许不落 `relation-map`、`analytical-views`、`dataset-manifest`、`source-index`（后两者由 `normalize_data.mjs` 一起产出，Quick 可直接绑定原数据快照）。
-- **Standard**：多维、跨表、分布、分层或需正式 HTML。增加 Relation Map、Analytical Views 和规范化数据包。
-- **Deep**：分类、推断、驱动、因果或预测。沿用 Standard，并加载专项 Gate；分类未完成两轮真实复核时，相关 judgment 必须为 `exploratory`。
+## 按需调用
 
-## CP0 人工硬门槛
-
-1. 完整读取 `stages/00-task-and-data.md` 和 `stages/01-analysis-design.md`，生成 `execution-brief.json` 与面向用户的简洁方案。
-2. 展示：数据能回答什么、推荐方法、拟检查关系、步骤、预期信息和不能回答的问题。
-3. **停止并等待用户明确批准或修改。**“直接分析”“做一轮测试”或其他任务指令不是方法批准。
-4. 用户确认后把 **确认范围** 写成一句话，放进报告的数据与方法章节：批准了什么、没批准什么。不落确认记录文件，不做哈希绑定——CP0 是人的决定，不是机器的状态；机器能验的只有"某个字符串非空"，那既不能证明批准发生过，也会逼模型写一份看起来像证据的东西。
-5. 运行 `node scripts/validate_run.mjs RUN_DIRECTORY --stage design`，只校验 `execution-brief.json` 与 `data-profile.json` 的 schema 与绑定。
-
-## 执行路由
-
-1. Standard / Deep 读取 `stages/02-data-preparation.md`，后续分析只能读取规范化数据包；Quick 可直接绑定输入快照。
-2. 读取一个主 Playbook、最多一个确有决策增益的辅 Playbook和 `stages/03-analysis-and-challenge.md`，一次完成关系计算、稳健性挑战、results 和 findings。
-3. 读取 `stages/05-judgment-synthesis.md`，从正式 findings 形成 judgment；不在报告阶段补造结论。
-4. 读取 `stages/06-report-design.md`，每张图只引用 series result，并给出“先看哪里—比较什么—什么视觉信号支持结论”的指引。
-5. 读取 `stages/07-render-and-review.md`，先 preflight，再统一生成 HTML/Markdown，运行一次 smoke、最多一次视觉审阅，最后直接打开 HTML。
-
-## 方法路由
-
-- Decision Recipe：`methods/decision-recipe-registry.md`；允许没有匹配 Recipe。
-- Core Method：`methods/method-registry.md`；`Supported` 才代表已有稳定实现与 Eval，`Guided` 表示需项目代码和额外诊断，`Research` 只能做方案研究。
-- 数据可用性与关系：Stage 0 按 `references/relation-discovery.md`；抽样触发 `references/survey-quality-gate.md`；推断、因果、预测触发 `references/evidence-and-causality.md`。
-- 判断语言：Stage 5；复杂反证再读 `references/judgment-synthesis.md`。
-
-## 必须保护的边界
-
-- 不覆盖原数据；不让后续分析脚本重新读取原始文件绕过规范化数据包。
-- 不用平均数代替分布，不用百分比隐藏分母，不把相关、排名或便利样本写成因果或总体事实。
-- 公式、分母、允许/禁止用途属于 metric contract；具体数值属于 result binding，两者不能混用。
-- 每个 result 绑定数据快照、execution brief、转换版本；Standard/Deep 还绑定 dataset manifest。
-- 每个 finding 引用具体 result ID；failed finding 不得进入 judgment；报告只引用 ledger。
-- 分类没有真实抽样、错分记录、两轮复核和修正前后变化时，只能产生 exploratory 判断。
-- HTML 使用统一渲染器、离线单文件、页眉水印使用标准署名（`阿祖不看 TVC · demyth.info`，由 `scripts/lib/report-assembly.mjs` 统一注入与校验，全库一致性由 `validate_library.py` 守卫），完成后直接打开。
-
-## 机器与人的边界
-
-- 唯一校验器 `scripts/validate_run.mjs` 证明 schema、哈希、引用、series 形状和 HTML 指纹；它不证明方法合适、分类正确、判断有价值或图表最佳。
-- `render_run.mjs` 是唯一报告入口；不得为项目另写 HTML/Markdown 生成器。
-- 性能事件由 Eval harness 可选记录，不要求业务运行逐阶段制造回执。
-- 用户负责 CP0 和最终对外发布；模型负责方法建议、语义复核、反证、判断编辑和一次真实视觉审阅。
-
-## 完成标准
-
-固定顺序：
-
-```text
-node scripts/validate_run.mjs RUN_DIRECTORY --stage design
-node scripts/validate_run.mjs RUN_DIRECTORY --stage preflight
-node scripts/render_run.mjs RUN_DIRECTORY
-node scripts/validate_run.mjs RUN_DIRECTORY --stage final
-node scripts/visual_smoke.mjs RUN_DIRECTORY
-```
-
-工程通过与语义 Forward Test 分开陈述。运行经验只有在尚未被 Stage、脚本或合同吸收且能改变未来行为时，才进入 `methods/experience-registry.md`。
-
-## 为什么不做审阅面（`scripts/test_no_review_surface.mjs` 钉住这条）
-
-CP0 是这一家唯一的人的决定，而它**保留在对话里**：`stages/01-analysis-design.md` 的「给用户的确认界面」本身就是给人读的自然语言，用户会问"为什么推荐这个方法""换成那个口径会怎样" —— 这类协商需要**模型在旁边**，而公共审阅缝的表达力是"**一页 → 写一份文件 → 醒一次**"。挂上去等于用一页静态纸换掉一场正在进行的对话，还会让 `.json` 侧多出一份确认记录，与 0.3.0 的裁定相反（"CP0 是人的决定，不是机器的状态"）。
-
-`scripts/test_no_review_surface.mjs` 扫**整棵 Skill 树**，任何缝的标志物（桥的注入点、公共桥的全局对象、缝的契约文件与宿主、收件层文件、自起服务器）一出现即红 —— 这样它真的会在"有人把确认机器加回来"的那天红，而不是靠"这些文件今天本来就不存在"永远为真。
-
-| 脚本 | 用途 |
+| 当前分支 / 场景 | 参考资料 / 动作 |
 |---|---|
-| `scripts/test_no_review_surface.mjs` | 防回退回归：扫整棵 Skill 树，出现任何公共审阅缝的标志物（`{{REVIEW_BRIDGE}}` / `ReviewBridge` / `review-surface.json` / `review-host.mjs` / 反馈文件 / 自起服务器）即红 |
+| 阶段细则：CP0 界面与熔断 / 清洗与计算 / 五步判断与规格 / 渲染与视觉核查 | 读 [stages/01-cp0-and-design.md](stages/01-cp0-and-design.md)、[stages/02-prepare-and-compute.md](stages/02-prepare-and-compute.md)、[stages/03-judgment-and-report-spec.md](stages/03-judgment-and-report-spec.md)、[stages/04-render-and-visual-check.md](stages/04-render-and-visual-check.md) |
+| 22 种出版级图表选型、FT/Economist 五领词与 `data_ref` 结构 | 读 [references/chart-selection.md](references/chart-selection.md) |
+| 5 套零重依赖稳健统计 Python 模板 | 查 [references/stats-templates/README.md](references/stats-templates/README.md) |
+| 方法与配方路由、关系发现、因果边界、问卷门禁与复杂反证 | 查 [methods/decision-recipe-registry.md](methods/decision-recipe-registry.md)、[methods/method-registry.md](methods/method-registry.md)、`playbooks/`、[references/relation-discovery.md](references/relation-discovery.md)、[references/evidence-and-causality.md](references/evidence-and-causality.md)、[references/survey-quality-gate.md](references/survey-quality-gate.md)、[references/judgment-synthesis.md](references/judgment-synthesis.md) |
+| 仅当数据满足小红书商业内容条件时 | 读 [references/domain-packs/xhs-commercial.md](references/domain-packs/xhs-commercial.md) |
+| 仅当任务为 Consumer Journey 内容分层时 | 读 [references/domain-packs/content-journey.md](references/domain-packs/content-journey.md) |
+| 术语边界与禁用同义词 | 查 [GLOSSARY.md](GLOSSARY.md) |
+| 修改本 Skill 后跑全量回归（含 `scripts/test_no_review_surface.mjs` 防内置桥守卫） | 执行 `node evals/run.mjs` |

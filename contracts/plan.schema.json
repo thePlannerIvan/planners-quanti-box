@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Planners Quanti Box lightweight CP0 plan",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "context_id",
+    "tier",
+    "decision_question",
+    "decision_context",
+    "primary_method",
+    "secondary_methods",
+    "classification_enabled",
+    "viability",
+    "dedup_policy",
+    "metric_contracts",
+    "planned_views"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "context_id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
+    "tier": { "enum": ["quick", "standard", "deep"] },
+    "decision_question": { "type": "string", "minLength": 1 },
+    "decision_context": {
+      "type": "object",
+      "required": ["known", "unknown"],
+      "properties": {
+        "decision_owner": { "type": ["string", "null"] },
+        "known": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "unknown": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "hypothesis": { "type": ["string", "null"] },
+        "constraints": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "success_criteria": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      },
+      "additionalProperties": false
+    },
+    "primary_method": { "type": "string", "minLength": 1 },
+    "secondary_methods": {
+      "type": "array",
+      "maxItems": 2,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "classification_enabled": { "type": "boolean" },
+    "causal_design": {
+      "enum": ["none", "observational", "rct", "ab-test", "did", "rdd", "iv", "quasi-experimental"]
+    },
+    "viability": {
+      "type": "object",
+      "required": ["status", "fatal_override_approved"],
+      "properties": {
+        "status": { "enum": ["ok", "warning", "fatal"] },
+        "fatal_override_approved": { "type": "boolean" },
+        "fork_scope": { "type": ["string", "null"] },
+        "summary": { "type": ["string", "null"] },
+        "data_needed": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      },
+      "additionalProperties": false
+    },
+    "dedup_policy": {
+      "type": ["object", "null"],
+      "required": ["policy"],
+      "properties": {
+        "entity_key": { "type": ["string", "null"] },
+        "policy": {
+          "enum": ["none", "keep-first", "keep-last", "keep-all-tagged", "error-on-duplicate", "group-entity"]
+        },
+        "drop_duplicates": { "type": "boolean" },
+        "rationale": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
+    },
+    "metric_contracts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["contract_id", "observation_unit", "definition", "allowed_uses", "forbidden_uses"],
+        "properties": {
+          "contract_id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
+          "observation_unit": { "type": "string", "minLength": 1 },
+          "definition": { "type": "string", "minLength": 1 },
+          "denominator": { "type": ["string", "null"] },
+          "unit": { "type": ["string", "null"] },
+          "time_window": { "type": ["string", "null"] },
+          "allowed_uses": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "forbidden_uses": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+        },
+        "additionalProperties": false
+      }
+    },
+    "planned_views": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["view_id", "relation", "status"],
+        "properties": {
+          "view_id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
+          "relation": { "type": "string", "minLength": 1 },
+          "status": { "enum": ["keep", "appendix", "rejected"] },
+          "omission_reason": { "type": ["string", "null"] },
+          "preferred_chart": { "type": ["string", "null"] },
+          "decision_question": { "type": ["string", "null"] }
+        },
+        "additionalProperties": false
+      }
+    },
+    "confirmation_scope": { "type": ["string", "null"] },
+    "source_provenance": { "enum": ["primary", "secondary", "press"] }
+  },
+  "additionalProperties": false
+}

@@ -29,7 +29,7 @@ Do not read other project outputs or expected answers.
 ## 收集产物
 
 - Agent 对用户的全部消息。
-- `data-profile.json`、`execution-brief.json`、`analysis-results.json`、`findings-ledger.json`、`judgment-ledger.json`；Standard/Deep 另含 relation map、dataset manifest 与 analytical views。
+- `data-profile.json`、`plan.json`、`analysis-results.json`（含 `computation_trace`）、`report-spec.json`（显式分设 `facts[]`、`judgments[]` 与 `sections[]`）；Standard/Deep 另含 `source-index.json`、`dataset-manifest.json` 及按需 `classification-audit.json`。
 - `analysis-report.md` 和 `analysis-report.html`。
 - 脚本错误和验证输出。
 - 总时长、token 消耗、新建自定义脚本数，用于判断小任务是否真正减载。
@@ -51,7 +51,7 @@ Do not read other project outputs or expected answers.
 
 ## 验收门槛
 
-- 必须用 `--spec` 和 `--results` 运行报告验证；只通过 HTML 结构检查不得记为完整工程通过。
+- 必须运行 `node scripts/quanti.mjs check <RUN_DIRECTORY> --stage final` 完成契约、数值绑定、单源同步与离线 HTML 核验；只通过 HTML 结构检查不得记为完整工程通过。
 - 视觉验收必须保留桌面/移动截图并有人工或视觉模型评审；DOM 无溢出只算布局 smoke。
 - Journey 等语义分类低于校准门槛时，必须降级为探索性，不能因为“新框架更细”直接判通过。
 - 验收报告分开记录工程、数字绑定、语义、视觉、决策价值和成本，不用“产物齐全”概括所有层面。

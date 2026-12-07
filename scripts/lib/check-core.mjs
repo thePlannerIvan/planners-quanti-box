@@ -1,0 +1,1486 @@
+/**
+ * planners-quanti-box 唯一确定性校验门禁深模块（check）。
+ *
+ * 硬拦截项（design / preflight / final）：
+ * 1. 未获显式探索性分叉批准的 fatal 证据可用性熔断绕过；
+ * 2. source-index/2.1.0 合法性校验与禁止 provenance="summary" 活跃来源进入正式分析；
+ * 3. series 序列点禁止标量 metric 覆盖（QT10）与指标口径契约/结果绑定混淆拦截；
+ * 4. 正文未绑定裸数字扫描（facts / judgments / hero / sections / KPI，豁免日期年份序号与 {{metric:*}}）；
+ * 5. planned_views[] 闭环（keep 视图必须成图或写明 omission_reason，禁止渲染 rejected 视图）；
+ * 6. failed 事实禁止进入判断；语言无关分类审计（classification_enabled 或中英文分类方法名）强制 row_id 绑定、双轮复核与 exploratory 降级锁；
+ * 7. computation_trace 哈希防篡改与脚本漂移校验（委托 compute-core.mjs）；
+ * 8. CP0 确认范围记录校验 + 无因果识别设计时的因果越界断言拦截。
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { cliFail, parseStrictArgs, strFlag } from './cli-args.mjs';
+import { verifyComputationTrace } from './compute-core.mjs';
+import { moduleScript } from './planners-modules.mjs';
+import { extractChartValues, FORBIDDEN_POINT_KEYS } from './charts.mjs';
+import { compileMetrics, renderMarkdown } from './render-core.mjs';
+import { resolveQualiEvidenceRefs } from './quali-evidence.mjs';
+import { validateReportHtml } from './report-assembly.mjs';
+import { loadAndValidateSchema } from './schema.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '../..');
+
+export const CHECK_HELP = `用法：
+  node scripts/quanti.mjs check <RUN_DIRECTORY> [--stage auto|design|preflight|final] [--register-handoff] [--no-handoff] [--provenance primary|secondary|press] [--json]
+
+选项：
+  --stage <stage>       校验阶段：auto（默认）| design | preflight | final
+  --register-handoff    Quick 档通过 final 时自动补齐最小 source-index.json 并登记 verified_analysis
+  --no-handoff          跳过 final 通过后的 verified_analysis 自动登记
+  --provenance <level>  Quick 档自动建账时显式声明来源等级（primary | secondary | press）
+  --json                以结构化 JSON 输出校验结果
+  --help, -h            显示帮助
+`;
+
+const VALID_STAGES = new Set(['auto', 'design', 'preflight', 'final']);
+const VALID_QUICK_PROVENANCES = new Set(['primary', 'secondary', 'press']);
+const PROVENANCE_RANK = { primary: 4, secondary: 3, press: 2, summary: 1 };
+const STALE_SELF_HANDOFF_CODES = new Set([
+  'origin_hash_mismatch',
+  'origin_bytes_mismatch',
+  'verified_analysis_artifact_hash_mismatch',
+  'audit_layer_hash_mismatch',
+]);
+
+function findSelfHandoffPrefixes(siDoc, siPath, runDir) {
+  const siDir = path.dirname(siPath);
+  const expectedManifest = path.resolve(runDir, 'verified-analysis.json');
+  const prefixes = new Set();
+  (siDoc?.sources ?? []).forEach((s, idx) => {
+    if (s?.audit_layer?.mode !== 'verified_analysis') return;
+    if (s.audit_layer.upstream_source_index) return;
+    if (!s.audit_layer.path) return;
+    if (path.resolve(siDir, s.audit_layer.path) === expectedManifest) {
+      prefixes.add(`sources[${idx}](${s.source_id})`);
+    }
+  });
+  return prefixes;
+}
+
+function isStaleSelfHandoffError(err, selfPrefixes) {
+  if (!STALE_SELF_HANDOFF_CODES.has(err?.code)) return false;
+  const msg = String(err?.message ?? '');
+  for (const prefix of selfPrefixes) {
+    if (msg.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+function toPosix(p) {
+  return p.split(path.sep).join('/');
+}
+
+function computeProvenanceCeiling(provenances) {
+  let best = null;
+  let bestRank = 0;
+  for (const p of provenances) {
+    const rank = PROVENANCE_RANK[p] || 0;
+    if (rank > bestRank) {
+      bestRank = rank;
+      best = p;
+    }
+  }
+  return best;
+}
+
+function slugifySourceId(absPath) {
+  const base = path
+    .basename(absPath, path.extname(absPath))
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/\.{2,}/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(0, 40) || 'file';
+  const suffix = crypto.createHash('sha1').update(absPath).digest('hex').slice(0, 6);
+  return `src-${base}-${suffix}`;
+}
+
+const FORBIDDEN_POINT_BINDINGS = new Set(FORBIDDEN_POINT_KEYS);
+
+const CLASSIFICATION_METHOD_RE = /classification|categoriz|label|tagg|coding|分类|打标|归类|标注|分层/i;
+const CAUSAL_METHOD_RE = /experiment|causal|rct|ab[-_ ]?test|did|diff-in-diff|rdd|instrumental|quasi-exp|因果实验|准实验|随机对照|AB测试|A\/B/i;
+const CAUSAL_DESIGN_ALLOWED = new Set(['rct', 'ab-test', 'did', 'rdd', 'iv', 'quasi-experimental']);
+const CONFIRMATION_SCOPE_RE = /确认范围|确认口径|批准范围|方案确认|已确认|未批准|confirmation\s*scope|approved\s*scope/i;
+
+const CAUSAL_NEGATION_RE = /(?:不证明|不能证明|无法证明|不足以证明|未证明|不构成因果|非因果|不是因果|不等于因果|不代表因果|不解释为.{0,8}因果|不做因果|无法做因果|禁止.{0,8}因果|不承诺因果|并非.{0,6}导致|并不导致|未必导致|不意味着.{0,6}导致|不能判断.{0,6}原因|不证明.{0,8}原因|cannot prove|does not prove|do not prove|not prove|not causal|no causal|non-causal)/i;
+const CAUSAL_CLAIM_PATTERNS = [
+  /证明(?:了)?[^，。！？；,.!?;]{0,16}(?:导致|引发|造成|推动|带来|提升|下降|因果)/,
+  /(?:直接|显著|必然|确实|已经)?(?:导致了|引发了|造成了|促使了)/,
+  /(?:因果效应|因果关系已成立|证明了?因果|具有因果作用|确认为因果)/,
+  /\b(?:proves?|proved|demonstrates?)\s+that\b[^.!?;]{0,40}\b(?:causes?|caused|drives?|increases?|decreases?)\b/i,
+  /\bcausally\s+(?:increases?|decreases?|drives?|improves?|reduces?|impacts?)\b/i,
+];
+
+function isBlank(v) {
+  return v === null || v === undefined || String(v).trim() === '';
+}
+
+function sha256(bufOrText) {
+  return crypto.createHash('sha256').update(bufOrText).digest('hex');
+}
+
+function isSkippedCoverage(status) {
+  return status === 'unread' || status === 'excluded';
+}
+
+export { extractChartValues };
+
+export function findForbiddenSeriesBindings(value, at = 'value') {
+  const out = [];
+  if (Array.isArray(value)) {
+    value.forEach((v, i) => out.push(...findForbiddenSeriesBindings(v, `${at}[${i}]`)));
+  } else if (value && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value)) {
+      if (FORBIDDEN_POINT_BINDINGS.has(k)) out.push(`${at}.${k}`);
+      if (k === 'segments' || k === 'points' || k === 'values' || k === 'bars') {
+        out.push(...findForbiddenSeriesBindings(v, `${at}.${k}`));
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * 扫描正文文本中绕过 {{metric:*}} 占位符的手写裸数字。
+ * 干净豁免：{{metric:*}} 占位符、日期/年份/自然月/月区间/季度、序数（第N轮/步）、
+ * 分位标签（P50/P90）、Top N、阶段/版本标签（CP0/Stage 3/v3.1/D7/L1）与字母前导标识符。
+ */
+export function findUnboundProseNumbers(text) {
+  if (isBlank(text)) return [];
+  let s = String(text);
+
+  // 1. Bound metric tokens
+  s = s.replace(/\{\{metric:[a-z][a-z0-9_-]*\}\}/g, ' ');
+
+  // 2. ISO / slash / dot dates (e.g. 2026-01-15, 2026/03/08, 2026.01)
+  s = s.replace(/\b(?:19|20)\d{2}[-/.]\d{1,2}(?:[-/.]\d{1,2})?\b/g, ' ');
+
+  // 3. Chinese calendar years, year ranges, month ranges, calendar months & day ranges
+  s = s.replace(/(?:19|20)\d{2}\s*[-–—~至到]\s*(?:19|20)\d{2}\s*年?/g, ' ');
+  s = s.replace(/(?:19|20)\d{2}\s*年(?:\s*\d{1,2}\s*[-–—~至到]\s*\d{1,2}\s*月|\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*[日号](?:\s*[-–—~至到]\s*(?:\d{1,2}\s*月\s*)?\d{1,2}\s*[日号])?)?)?/g, ' ');
+  s = s.replace(/(?<![\d.])(?:1[0-2]|[1-9])\s*[-–—~至到]\s*(?:1[0-2]|[1-9])\s*月/g, ' ');
+  s = s.replace(/(?<![\d.])(?:1[0-2]|[1-9])\s*月(?:\s*(?:[12]\d|3[01]|[1-9])\s*[日号](?:\s*[-–—~至到]\s*(?:(?:1[0-2]|[1-9])\s*月\s*)?(?:[12]\d|3[01]|[1-9])\s*[日号])?)?/g, ' ');
+  s = s.replace(/(?<![\d.])(?:19|20)\d{2}(?![\d.])/g, ' ');
+
+  // 4. Quarters, halves, weeks, fiscal years
+  s = s.replace(/\b(?:Q[1-4]|H[12]|W\d{1,2}|FY\d{2,4})\b/gi, ' ');
+
+  // 5. Ordinals (第 1 步 / 第2轮 / line-start list ordinals)
+  s = s.replace(/第\s*\d+\s*(?:轮|步|阶段|名|位|类|层|章|节|期|季|季度|周|天|月|年|组|项|条|次|梯队|批)/g, ' ');
+  s = s.replace(/(?:^|\n)\s*\d+[.、)]\s+/g, ' ');
+
+  // 6. Statistical / domain labels & technical codes (P50, P90, Top 3, CP0, Stage 3, D7, D30, L1, v3.1, 4A, 3C, B2B)
+  s = s.replace(/\bP(?:[1-9]\d?|99)(?:\.\d+)?\b/g, ' ');
+  s = s.replace(/\b(?:Top|Bottom)\s*\d+\b/gi, ' ');
+  s = s.replace(/\b(?:CP\d+|Stage\s*\d+|L[1-4]|T[+-]\d+|D\d{1,3}|v\d+(?:\.\d+)*)\b/gi, ' ');
+  s = s.replace(/\b(?:4A|3C|2B|2C|B2B|B2C|O2O)\b/gi, ' ');
+  s = s.replace(/\b[A-Za-z_][A-Za-z0-9_-]*\d[A-Za-z0-9_-]*\b/g, ' ');
+
+  const found = [];
+  for (const m of s.matchAll(/\d[\d,]*(?:\.\d+)?/g)) {
+    found.push(m[0]);
+  }
+  return found;
+}
+
+export function findCausalOverclaims(text) {
+  if (isBlank(text)) return [];
+  const clauses = String(text).split(/[。！？；.!?;，,]+/).map((c) => c.trim()).filter(Boolean);
+  const hits = [];
+  for (const clause of clauses) {
+    if (CAUSAL_NEGATION_RE.test(clause)) continue;
+    for (const pat of CAUSAL_CLAIM_PATTERNS) {
+      if (pat.test(clause)) {
+        hits.push(clause);
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
+function hasCausalIdentificationDesign(plan) {
+  if (!plan) return false;
+  if (plan.causal_design && CAUSAL_DESIGN_ALLOWED.has(plan.causal_design)) return true;
+  const methods = [plan.primary_method, ...(plan.secondary_methods ?? [])].filter(Boolean).join(' ');
+  return CAUSAL_METHOD_RE.test(methods);
+}
+
+function isClassificationTriggered(plan, hasAuditFile) {
+  if (hasAuditFile) return true;
+  if (!plan) return false;
+  if (plan.classification_enabled === true) return true;
+  const methods = [plan.primary_method, ...(plan.secondary_methods ?? [])].filter(Boolean).join(' ');
+  return CLASSIFICATION_METHOD_RE.test(methods);
+}
+
+function collectNormalizedRowIds(runDir, manifest) {
+  if (!manifest || !Array.isArray(manifest.tables)) return null;
+  const ids = new Set();
+  const manifestDir = runDir;
+  for (const tbl of manifest.tables) {
+    const abs = path.resolve(manifestDir, tbl.path);
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
+    const content = fs.readFileSync(abs, 'utf8');
+    for (const line of content.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const obj = JSON.parse(trimmed);
+        if (obj && typeof obj.row_id === 'string') ids.add(obj.row_id);
+      } catch {
+        // Ignore non-JSON lines if any
+      }
+    }
+  }
+  return ids;
+}
+
+function validateSourceIndex(runDir, manifest, plan, options, record, warnings) {
+  const siPath = path.join(runDir, 'source-index.json');
+  const hasSi = fs.existsSync(siPath);
+  const requireSi = plan?.tier !== 'quick';
+
+  if (!hasSi) {
+    if (requireSi) {
+      record(
+        'source_index_missing',
+        'standard/deep run has source-index.json',
+        false,
+        'Standard/Deep 档必须通过 quanti.mjs normalize 生成 source-index.json',
+      );
+    }
+    return null;
+  }
+
+  let siDoc = null;
+  try {
+    siDoc = JSON.parse(fs.readFileSync(siPath, 'utf8'));
+  } catch (err) {
+    record('source_index_parse', 'source-index.json readable', false, err.message);
+    return null;
+  }
+
+  let factCheckCli;
+  try {
+    factCheckCli = moduleScript('planners-fact-check', 'scripts/fact-check.mjs');
+  } catch (err) {
+    record('fact_check_cli_missing', 'planners-fact-check CLI resolvable', false, err.message);
+    return null;
+  }
+
+  const valProc = spawnSync(process.execPath, [factCheckCli, 'ledger', 'validate', siPath, '--strict-files'], {
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+  });
+
+  let valReport = null;
+  try {
+    valReport = JSON.parse(valProc.stdout);
+  } catch {
+    // Non-JSON failure
+  }
+
+  if (valProc.status !== 0 || !valReport?.valid) {
+    const allowRefreshSelf = !options?.noHandoff;
+    const selfPrefixes = allowRefreshSelf ? findSelfHandoffPrefixes(siDoc, siPath, runDir) : new Set();
+    const realErrors = Array.isArray(valReport?.errors)
+      ? valReport.errors.filter((e) => !(selfPrefixes.size > 0 && isStaleSelfHandoffError(e, selfPrefixes)))
+      : null;
+
+    if (realErrors && realErrors.length === 0 && (valReport?.errors?.length ?? 0) > 0) {
+      warnings?.push('source-index.json 中旧自登记 verified_analysis 的报告哈希因重编译已过期；待全量门禁通过后将自动刷新并重新盖章');
+      record('source_index_valid', 'source-index.json conforms to source-index/2.1.0', true, 'upstream sources intact; self verified_analysis pending refresh');
+    } else {
+      const detail = realErrors
+        ? realErrors.map((e) => `[${e.code}] ${e.message}`).join('；')
+        : (valProc.stderr || valProc.stdout || `exit ${valProc.status}`).trim();
+      record('source_index_invalid', 'source-index.json conforms to source-index/2.1.0', false, detail);
+      return null;
+    }
+  } else {
+    record('source_index_valid', 'source-index.json conforms to source-index/2.1.0', true);
+  }
+
+  // Gate 2b: Hard-block any active provenance="summary" source!
+  const activeSummarySources = (siDoc.sources || []).filter(
+    (s) => !isSkippedCoverage(s.coverage?.status) && s.provenance === 'summary',
+  );
+  record(
+    'summary_provenance_forbidden',
+    'no active provenance=summary sources used in formal analysis',
+    activeSummarySources.length === 0,
+    activeSummarySources.length === 0
+      ? ''
+      : `正式定量分析禁止以 provenance="summary" 二次摘要作为活跃来源（${activeSummarySources.map((s) => s.source_id).join(', ')}）；请回溯一手/二手原始数据，或将其 coverage 设为 excluded 并记录原因`,
+  );
+
+  // Must have at least one active non-verified_analysis source
+  const activeRawSources = (siDoc.sources || []).filter(
+    (s) => !isSkippedCoverage(s.coverage?.status) && s.audit_layer?.mode !== 'verified_analysis',
+  );
+  record(
+    'active_sources_present',
+    'source-index.json contains at least one active readable source',
+    activeRawSources.length > 0,
+    activeRawSources.length > 0 ? '' : 'source-index.json 中没有处于可读覆盖状态的原始数据来源',
+  );
+
+  // Manifest <-> source-index binding for normalized tables
+  if (manifest) {
+    const siDir = path.dirname(siPath);
+    const declared = new Set(manifest.tables.map((t) => path.resolve(runDir, t.path)));
+    const claimed = (siDoc.sources || [])
+      .filter((s) => !isSkippedCoverage(s.coverage?.status) && s.audit_layer?.mode === 'normalized_table' && s.audit_layer?.path)
+      .map((s) => path.resolve(siDir, s.audit_layer.path));
+    record(
+      'source_index_manifest_claim',
+      'every source-index normalized_table claim points at a manifest table',
+      claimed.every((p) => declared.has(p)),
+    );
+    record(
+      'manifest_claimed_by_source_index',
+      'every manifest table is claimed by an active source in source-index.json',
+      [...declared].every((p) => claimed.includes(p)),
+    );
+  }
+
+  return siDoc;
+}
+
+function validateClassificationGate(runDir, plan, spec, manifest, record) {
+  const auditPath = path.join(runDir, 'classification-audit.json');
+  const hasAudit = fs.existsSync(auditPath);
+  if (!isClassificationTriggered(plan, hasAudit)) return;
+
+  if (!hasAudit) {
+    record(
+      'classification_audit_missing',
+      'classification run has row-level classification-audit.json',
+      false,
+      '已启用文本分类（plan.classification_enabled=true 或方法含中英文分类关键词），必须提供两轮行级抽样复核文件 classification-audit.json',
+    );
+    return;
+  }
+
+  let audit;
+  try {
+    audit = JSON.parse(fs.readFileSync(auditPath, 'utf8'));
+    loadAndValidateSchema(path.join(ROOT, 'contracts', 'classification-audit.schema.json'), audit, 'classification-audit.json');
+    record('classification_audit_schema', 'classification-audit.json schema', true);
+  } catch (err) {
+    record('classification_audit_schema', 'classification-audit.json schema', false, err.message);
+    return;
+  }
+
+  // Verify >= 2 distinct rounds (Round 1 & Round 2)
+  const roundNums = new Set(audit.review_rounds.map((r) => r.round));
+  const hasTwoDistinctRounds = roundNums.size >= 2 && roundNums.has(1) && roundNums.has(2);
+  record(
+    'classification_two_rounds',
+    'classification audit includes Round 1 and Round 2 semantic reviews',
+    hasTwoDistinctRounds,
+    hasTwoDistinctRounds ? '' : `classification-audit.json 必须包含独立的第 1 轮与第 2 轮抽样复核（当前轮次：${[...roundNums].join(', ')}）`,
+  );
+
+  // Verify row-level agreed boolean matches (initial_label === reviewed_label)
+  const inconsistentRows = [];
+  for (const round of audit.review_rounds) {
+    for (const row of round.sampled_rows) {
+      const expectedAgreed = row.initial_label === row.reviewed_label;
+      if (row.agreed !== expectedAgreed) {
+        inconsistentRows.push(`round${round.round}:${row.row_id} (${row.initial_label} vs ${row.reviewed_label}, agreed=${row.agreed})`);
+      }
+    }
+  }
+  record(
+    'classification_row_consistency',
+    'classification sampled_rows agreed flags match initial vs reviewed labels',
+    inconsistentRows.length === 0,
+    inconsistentRows.length ? `抽样行 agreed 与标签是否一致矛盾：${inconsistentRows.join('; ')}` : '',
+  );
+
+  // Verify every sampled row_id exists in real normalized dataset (when dataset-manifest.json exists)
+  const realRowIds = collectNormalizedRowIds(runDir, manifest);
+  if (realRowIds && realRowIds.size > 0) {
+    const unknownRowIds = [];
+    for (const round of audit.review_rounds) {
+      for (const row of round.sampled_rows) {
+        if (!realRowIds.has(row.row_id)) {
+          unknownRowIds.push(`round${round.round}:${row.row_id}`);
+        }
+      }
+    }
+    record(
+      'classification_unknown_row_id',
+      'all classification sampled_rows bind real normalized row_ids',
+      unknownRowIds.length === 0,
+      unknownRowIds.length ? `classification-audit.json 引用了规范化表中不存在的 row_id：${unknownRowIds.join(', ')}` : '',
+    );
+  }
+
+  // Compute Round 2 (highest round) agreement rate vs threshold
+  const sortedRounds = [...audit.review_rounds].sort((a, b) => a.round - b.round);
+  const finalRound = sortedRounds.at(-1);
+  const agreedCount = finalRound.sampled_rows.filter((r) => r.agreed).length;
+  const finalAgreement = finalRound.sampled_rows.length > 0 ? agreedCount / finalRound.sampled_rows.length : 0;
+  const threshold = audit.agreement_threshold ?? 0.85;
+  const roundThresholdMet = hasTwoDistinctRounds && finalAgreement >= threshold;
+
+  // Baseline blind alignment check (when has_baseline === true)
+  let baselinePassed = true;
+  if (audit.baseline_alignment?.has_baseline === true) {
+    const ba = audit.baseline_alignment;
+    const hasMatrix = ba.confusion_matrix && (
+      (Array.isArray(ba.confusion_matrix) && ba.confusion_matrix.length > 0)
+      || (typeof ba.confusion_matrix === 'object' && Object.keys(ba.confusion_matrix).length > 0)
+    );
+    const hasRates = typeof ba.agreement_rate === 'number' && typeof ba.threshold === 'number';
+    record(
+      'classification_baseline_complete',
+      'baseline alignment provides confusion_matrix, agreement_rate, and threshold',
+      Boolean(hasMatrix && hasRates),
+      hasMatrix && hasRates ? '' : '声明存在 baseline 时必须提供非空 confusion_matrix、agreement_rate 与 threshold',
+    );
+    if (!hasMatrix || !hasRates || ba.passed === false || ba.agreement_rate < ba.threshold) {
+      baselinePassed = false;
+    }
+  }
+
+  const meetsAllThresholds = roundThresholdMet && baselinePassed;
+  if (audit.status === 'passed' && !meetsAllThresholds) {
+    record(
+      'classification_audit_status_overclaimed',
+      'classification audit status=passed matches measured agreement & baseline thresholds',
+      false,
+      `classification-audit.json 宣称 status="passed"，但第 ${finalRound.round} 轮一致率 ${(finalAgreement * 100).toFixed(1)}% < 门槛 ${(threshold * 100).toFixed(1)}% 或基线盲对齐未通过；必须改为 exploratory 并将相关判断锁定为 exploratory`,
+    );
+  }
+
+  const effectivePassed = audit.status === 'passed' && meetsAllThresholds;
+  if (!effectivePassed && spec?.judgments) {
+    const violations = [];
+    for (const j of spec.judgments) {
+      if (j.classification_dependent === false) continue;
+      if (j.claim_status !== 'exploratory' || j.action_status === 'direct') {
+        violations.push(`${j.judgment_id}(claim_status=${j.claim_status}, action_status=${j.action_status})`);
+      }
+    }
+    record(
+      'classification_exploratory_lock',
+      'unpassed classification locks dependent judgments to exploratory & non-direct',
+      violations.length === 0,
+      violations.length
+        ? `文本分类未通过两轮复核或基线盲对齐门槛，相关判断必须锁定为 claim_status="exploratory" 且禁止 action_status="direct"：${violations.join(', ')}`
+        : '',
+    );
+  } else if (effectivePassed) {
+    record('classification_audit_passed', 'classification audit passed thresholds', true);
+  }
+}
+
+function runFactCheckSub(factCheckCli, args, stdinText = undefined) {
+  return spawnSync(process.execPath, [factCheckCli, ...args], {
+    encoding: 'utf8',
+    ...(stdinText !== undefined ? { input: stdinText } : {}),
+    maxBuffer: 16 * 1024 * 1024,
+  });
+}
+
+function ensureQuickSourceIndex(runDir, profile, plan, quickProvenance, factCheckCli, record) {
+  const siPath = path.join(runDir, 'source-index.json');
+  const rawPaths = Array.isArray(profile?.files) && profile.files.length > 0
+    ? profile.files.map((f) => f.input)
+    : String(profile?.input ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+
+  const absFiles = rawPaths.map((p) => (path.isAbsolute(p) ? p : path.resolve(runDir, p)));
+  const missing = absFiles.filter((p) => !fs.existsSync(p) || !fs.statSync(p).isFile());
+  if (!absFiles.length || missing.length > 0) {
+    record(
+      'quick_handoff_source_missing',
+      'Quick tier auto source-index requires real input files on disk',
+      false,
+      `无法为 Quick 档自动建账，输入文件不存在：${missing.join(', ') || '(empty)'}`,
+    );
+    return false;
+  }
+
+  const provenance = quickProvenance ?? plan?.source_provenance ?? 'secondary';
+  const initRes = runFactCheckSub(factCheckCli, ['ledger', 'init', siPath, '--source-root', '.']);
+  if (initRes.status !== 0) {
+    record('quick_handoff_init_failed', 'auto-init minimal source-index.json for Quick handoff', false, (initRes.stderr || initRes.stdout || '').trim());
+    return false;
+  }
+
+  const batchItems = absFiles.map((absFile) => ({
+    source_id: slugifySourceId(absFile),
+    path: toPosix(path.relative(runDir, absFile)),
+    kind: 'workbook',
+    role: `${path.basename(absFile, path.extname(absFile))}（Quick 档直连原始输入）`,
+    provenance,
+    mode: 'source_file',
+    coverage: 'full',
+    conflicts: [],
+    notes: '由 quanti.mjs check --register-handoff 为 Quick 档自动补齐最小来源台账',
+  }));
+
+  const regRes = runFactCheckSub(
+    factCheckCli,
+    ['ledger', 'register-batch', siPath, '--stamp', '--strict-files'],
+    JSON.stringify(batchItems),
+  );
+  if (regRes.status !== 0) {
+    record('quick_handoff_register_failed', 'auto-register Quick inputs into source-index.json', false, (regRes.stderr || regRes.stdout || '').trim());
+    return false;
+  }
+  record('quick_handoff_source_index_created', 'auto-created minimal source-index.json for Quick tier handoff', true);
+  return true;
+}
+
+function registerVerifiedAnalysisHandoff(runDir, profile, plan, spec, options, record) {
+  const siPath = path.join(runDir, 'source-index.json');
+  const hasSi = fs.existsSync(siPath);
+  if (!hasSi && !options.registerHandoff) {
+    return null;
+  }
+
+  let factCheckCli;
+  try {
+    factCheckCli = moduleScript('planners-fact-check', 'scripts/fact-check.mjs');
+  } catch (err) {
+    record('verified_analysis_handoff_failed', 'resolve planners-fact-check CLI for handoff', false, err.message);
+    return null;
+  }
+
+  if (!hasSi) {
+    const okInit = ensureQuickSourceIndex(runDir, profile, plan, options.quickProvenance, factCheckCli, record);
+    if (!okInit) return null;
+  }
+
+  let siDoc;
+  try {
+    siDoc = JSON.parse(fs.readFileSync(siPath, 'utf8'));
+  } catch (err) {
+    record('verified_analysis_handoff_failed', 'read source-index.json for handoff', false, err.message);
+    return null;
+  }
+
+  const safeCtx = String(plan?.context_id || 'analysis')
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/\.{2,}/g, '-')
+    .replace(/^[^A-Za-z0-9]+/, '')
+    .slice(0, 96) || 'analysis';
+  const verifiedSourceId = `quanti-${safeCtx}`;
+
+  const upstreamSources = (siDoc.sources || []).filter((s) => s.source_id !== verifiedSourceId);
+  const derivedFromSources = upstreamSources.map((s) => s.source_id);
+  const activeProvs = upstreamSources
+    .filter((s) => !isSkippedCoverage(s.coverage?.status) && s.provenance)
+    .map((s) => s.provenance);
+  const inheritedProvenance = computeProvenanceCeiling(activeProvs);
+  if (!derivedFromSources.length || !inheritedProvenance) {
+    record('verified_analysis_handoff_failed', 'compute upstream provenance ceiling for verified_analysis', false, 'source-index.json 缺少合法可读上游来源');
+    return null;
+  }
+
+  const manifestPath = path.join(runDir, 'verified-analysis.json');
+  const analysisArtifacts = [
+    { role: 'analysis_results', path: 'analysis-results.json' },
+    { role: 'report_markdown', path: 'analysis-report.md' },
+  ];
+  const roleLabel = `${spec?.title || plan?.context_id || '定量分析'}（已验证定量分析）`;
+
+  const manifestDoc = {
+    contract_version: 'verified-analysis/1.0.0',
+    source_id: verifiedSourceId,
+    report_path: 'analysis-report.md',
+    kind: 'document',
+    role: roleLabel,
+    method: 'planners-quanti-box/v3',
+    source_index: 'source-index.json',
+    derived_from_sources: derivedFromSources,
+    analysis_artifacts: analysisArtifacts,
+  };
+  fs.writeFileSync(manifestPath, `${JSON.stringify(manifestDoc, null, 2)}\n`, 'utf8');
+
+  const sourceRoot = path.resolve(runDir, siDoc.source_root || '.');
+  const originRel = toPosix(path.relative(sourceRoot, path.join(runDir, 'analysis-report.md')));
+
+  const regRes = runFactCheckSub(factCheckCli, [
+    'ledger', 'register', siPath,
+    '--id', verifiedSourceId,
+    '--path', originRel,
+    '--kind', 'document',
+    '--role', roleLabel,
+    '--provenance', inheritedProvenance,
+    '--mode', 'verified_analysis',
+    '--audit-path', 'verified-analysis.json',
+    '--audit-method', 'planners-quanti-box/v3',
+    '--analysis-artifacts', JSON.stringify(analysisArtifacts),
+    '--derived-from-sources', JSON.stringify(derivedFromSources),
+    '--stamp', '--strict-files',
+  ]);
+
+  if (regRes.status !== 0) {
+    record(
+      'verified_analysis_handoff_failed',
+      'register verified_analysis into source-index.json',
+      false,
+      (regRes.stderr || regRes.stdout || `exit ${regRes.status}`).trim(),
+    );
+    return null;
+  }
+
+  let regJson = null;
+  try {
+    regJson = JSON.parse(regRes.stdout);
+  } catch {
+    // Non-JSON
+  }
+
+  record(
+    'verified_analysis_handoff_registered',
+    'verified-analysis.json written and registered into source-index.json',
+    true,
+    `${verifiedSourceId} (provenance=${inheritedProvenance}, blind_spots=${(siDoc.blind_spots || []).length})`,
+  );
+
+  return {
+    registered: true,
+    source_id: verifiedSourceId,
+    provenance: inheritedProvenance,
+    manifest_path: manifestPath,
+    source_index_path: siPath,
+    derived_from_sources: derivedFromSources,
+    analysis_artifacts: analysisArtifacts.map((a) => a.path),
+    inherited_blind_spots: (siDoc.blind_spots || []).length,
+    index_sha256: regJson?.index_sha256 ?? null,
+  };
+}
+
+export function checkRun(runDirInput, options = {}) {
+  const runDir = path.resolve(runDirInput ?? '.');
+  const requestedStage = options.stage ?? 'auto';
+  if (!VALID_STAGES.has(requestedStage)) {
+    cliFail(`非法 --stage "${requestedStage}"；允许：auto | design | preflight | final`);
+  }
+
+  const file = (name) => path.join(runDir, name);
+  const exists = (name) => fs.existsSync(file(name));
+  const raw = (name) => fs.readFileSync(file(name), 'utf8');
+  const readJson = (name) => JSON.parse(raw(name));
+
+  const checks = [];
+  const warnings = [];
+  const errors = [];
+
+  const record = (code, name, ok, detail = '') => {
+    const entry = { code, name, ok: Boolean(ok), detail };
+    checks.push(entry);
+    if (!ok) errors.push({ code, name, message: detail || name });
+  };
+
+  const loadSchemaChecked = (contractFile, filename) => {
+    if (!exists(filename)) {
+      record(`${filename}_missing`, `${filename} present`, false, `缺少必需产物：${filename}`);
+      return null;
+    }
+    try {
+      const value = readJson(filename);
+      loadAndValidateSchema(path.join(ROOT, 'contracts', contractFile), value, filename);
+      record(`${filename}_schema`, `${filename} schema`, true);
+      return value;
+    } catch (err) {
+      record(`${filename}_schema`, `${filename} schema`, false, err.message);
+      return null;
+    }
+  };
+
+  const stage = requestedStage === 'auto'
+    ? (exists('analysis-report.html') || exists('analysis-report.md')
+      ? 'final'
+      : exists('report-spec.json')
+        ? 'preflight'
+        : 'design')
+    : requestedStage;
+
+  const profile = loadSchemaChecked('data-profile.schema.json', 'data-profile.json');
+  const plan = loadSchemaChecked('plan.schema.json', 'plan.json');
+
+  // Gate 1: Fatal viability bypass prevention (design, preflight, final)
+  if (profile && plan) {
+    const profileFatal = profile.viability?.status === 'fatal';
+    const planFatal = plan.viability?.status === 'fatal';
+    if (profileFatal && !planFatal) {
+      record(
+        'fatal_viability_downgraded',
+        'plan preserves fatal viability status',
+        false,
+        'data-profile.json 已触发 fatal 证据可用性熔断，plan.json 禁止私自将其降级为 ok/warning',
+      );
+    } else {
+      record('fatal_viability_consistency', 'plan preserves fatal viability status', true);
+    }
+
+    if (profileFatal || planFatal) {
+      const approved = plan.viability?.fatal_override_approved === true;
+      const forkScope = typeof plan.viability?.fork_scope === 'string' ? plan.viability.fork_scope.trim() : '';
+      const ok = approved && forkScope.length >= 4;
+      record(
+        'fatal_viability_unapproved',
+        'fatal viability requires explicit approved exploratory fork',
+        ok,
+        ok
+          ? `已批准探索性分叉：${forkScope}`
+          : '触发 fatal 证据可用性熔断，必须经用户显式批准（fatal_override_approved=true 且填写非空 fork_scope）方可进入探索性分叉，否则请停止并给出补数清单',
+      );
+    } else {
+      record('fatal_viability_gate', 'viability gate clear', true);
+    }
+
+    // Check planned_views uniqueness & rejected omission_reason at design stage too
+    const viewIds = plan.planned_views.map((v) => v.view_id);
+    record(
+      'planned_views_unique',
+      'planned_views view_ids are unique',
+      new Set(viewIds).size === viewIds.length,
+    );
+    const badRejected = plan.planned_views.filter((v) => v.status === 'rejected' && isBlank(v.omission_reason));
+    record(
+      'rejected_views_documented',
+      'rejected planned_views state omission_reason',
+      badRejected.length === 0,
+      badRejected.length ? `status="rejected" 的视图缺少 omission_reason：${badRejected.map((v) => v.view_id).join(', ')}` : '',
+    );
+  }
+
+  if (stage !== 'design') {
+    const results = loadSchemaChecked('analysis-results.schema.json', 'analysis-results.json');
+    const spec = loadSchemaChecked('report-spec.schema.json', 'report-spec.json');
+    const manifest = exists('dataset-manifest.json')
+      ? loadSchemaChecked('dataset-manifest.schema.json', 'dataset-manifest.json')
+      : null;
+
+    if (plan && plan.tier !== 'quick') {
+      record(
+        'dataset_manifest_present',
+        'standard/deep run has dataset-manifest.json',
+        Boolean(manifest),
+        manifest ? '' : 'Standard/Deep 档必须通过 quanti.mjs normalize 产出 dataset-manifest.json',
+      );
+    }
+
+    if (manifest && profile) {
+      record(
+        'manifest_snapshot_binding',
+        'dataset-manifest bound to CP0 data snapshot',
+        manifest.source_snapshot_sha256 === profile.snapshot.sha256,
+      );
+      const resolved = manifest.tables.map((t) => path.resolve(runDir, t.path));
+      record(
+        'manifest_paths_inside_run',
+        'manifest table paths stay inside run directory',
+        resolved.every((p) => p === runDir || p.startsWith(runDir + path.sep)),
+      );
+      record(
+        'manifest_tables_exist',
+        'all manifest tables exist on disk',
+        resolved.every((p) => fs.existsSync(p)),
+      );
+      record(
+        'manifest_table_hashes',
+        'all manifest table sha256 match disk',
+        manifest.tables.every((t, i) => fs.existsSync(resolved[i]) && sha256(fs.readFileSync(resolved[i])) === t.sha256),
+      );
+    }
+
+    // Gate 2: source-index/2.1.0 validation & summary provenance ban
+    validateSourceIndex(runDir, manifest, plan, options, record, warnings);
+
+    // Gate 3 & Gate 7: analysis-results bindings, computation_trace integrity, series metric ban, contract separation
+    if (results && plan && profile) {
+      record(
+        'results_snapshot_binding',
+        'results bound to CP0 data snapshot',
+        results.input.data_snapshot_sha256 === profile.snapshot.sha256,
+      );
+      const actualPlanSha = sha256(raw('plan.json'));
+      if (results.input.plan_sha256 !== undefined && results.input.plan_sha256 !== null) {
+        record(
+          'results_plan_binding',
+          'results bound to plan.json sha256',
+          results.input.plan_sha256 === actualPlanSha,
+          results.input.plan_sha256 === actualPlanSha
+            ? ''
+            : `analysis-results.json 的 plan_sha256 (${results.input.plan_sha256}) 与当前 plan.json (${actualPlanSha}) 不一致`,
+        );
+      } else {
+        record(
+          'results_plan_binding',
+          'results bound to plan.json sha256',
+          false,
+          'analysis-results.json 缺少 input.plan_sha256（请在写入 plan.json 后通过 quanti.mjs compute 生成）',
+        );
+      }
+      if (manifest) {
+        const actualManifestSha = sha256(raw('dataset-manifest.json'));
+        record(
+          'results_manifest_binding',
+          'results bound to dataset-manifest.json sha256',
+          results.input.dataset_manifest_sha256 === actualManifestSha,
+        );
+      }
+
+      // Gate 7: computation_trace hash verification (required on Standard/Deep; warn-only on Quick)
+      if (results.computation_trace) {
+        const traceVer = verifyComputationTrace(runDir, file('analysis-results.json'));
+        record(
+          'computation_trace_invalid',
+          'computation_trace script_sha256 & results_sha256 integrity',
+          traceVer.valid,
+          traceVer.valid ? '' : traceVer.errors.map((e) => `[${e.code}] ${e.message}`).join('；'),
+        );
+      } else if (plan.tier === 'standard' || plan.tier === 'deep') {
+        record(
+          'computation_trace_required',
+          'standard/deep run requires computation_trace from quanti.mjs compute',
+          false,
+          `tier="${plan.tier}" 要求 analysis-results.json 必须通过 quanti.mjs compute 执行脚本生成并携带完整 computation_trace（Quick 档仅警告）`,
+        );
+      } else {
+        warnings.push('analysis-results.json 未携带 computation_trace（建议使用 quanti.mjs compute 执行脚本并自动锁死哈希）');
+      }
+
+      // Check metric_contracts binding & overloaded provenance ban & series forbidden scalar metric bindings
+      const contractIds = new Set(plan.metric_contracts.map((m) => m.contract_id));
+      const badContracts = Object.entries(results.results)
+        .filter(([, r]) => !contractIds.has(r.contract_id))
+        .map(([id, r]) => `${id}->${r.contract_id}`);
+      record(
+        'results_use_approved_contracts',
+        'all results reference approved plan.metric_contracts',
+        badContracts.length === 0,
+        badContracts.length ? `未声明的 metric contract：${badContracts.join(', ')}` : '',
+      );
+
+      const badProvKeys = Object.entries(results.results)
+        .filter(([, r]) => r && typeof r === 'object' && 'provenance' in r)
+        .map(([id]) => id);
+      record(
+        'results_no_overloaded_provenance',
+        'results use computation_trace instead of overloaded provenance field',
+        badProvKeys.length === 0,
+        badProvKeys.length ? `results 中禁止使用 provenance 字段：${badProvKeys.join(', ')}` : '',
+      );
+
+      const forbiddenSeriesPoints = Object.entries(results.results)
+        .filter(([, r]) => r.kind === 'series')
+        .flatMap(([id, r]) => findForbiddenSeriesBindings(r.value, `results.${id}.value`));
+      record(
+        'series_scalar_metric_override',
+        'chart series points contain zero forbidden scalar metric overrides',
+        forbiddenSeriesPoints.length === 0,
+        forbiddenSeriesPoints.length
+          ? `series 序列点禁止附带标量 metric 覆盖（QT10 缺陷）：${forbiddenSeriesPoints.join(', ')}`
+          : '',
+      );
+    }
+
+    // Unified report-spec checks (Gates 3b, 4, 5, 6, 8)
+    if (spec && results && plan) {
+      const resultIds = new Set(Object.keys(results.results));
+      const contractIds = new Set(plan.metric_contracts.map((m) => m.contract_id));
+
+      record(
+        'context_id_aligned',
+        'report-spec context_id and tier match plan.json',
+        spec.context_id === plan.context_id && spec.tier === plan.tier,
+        spec.context_id === plan.context_id && spec.tier === plan.tier
+          ? ''
+          : `report-spec (${spec.context_id}/${spec.tier}) 与 plan (${plan.context_id}/${plan.tier}) 不一致`,
+      );
+
+      // Unique IDs in facts, judgments, sections
+      const factIds = spec.facts.map((f) => f.fact_id);
+      const judgmentIds = spec.judgments.map((j) => j.judgment_id);
+      const sectionIds = spec.sections.map((s) => s.id);
+      record('fact_ids_unique', 'fact_id values are unique', new Set(factIds).size === factIds.length);
+      record('judgment_ids_unique', 'judgment_id values are unique', new Set(judgmentIds).size === judgmentIds.length);
+      record('section_ids_unique', 'section id values are unique', new Set(sectionIds).size === sectionIds.length);
+
+      const factMap = new Map(spec.facts.map((f) => [f.fact_id, f]));
+      const judgmentMap = new Map(spec.judgments.map((j) => [j.judgment_id, j]));
+      const sectionIdSet = new Set(sectionIds);
+
+      // Gate 3b: Scalar metric bindings & contract-vs-result confusion check
+      const metricConfusions = [];
+      const metricErrors = [];
+      for (const [mId, m] of Object.entries(spec.metrics)) {
+        const resEntry = results.results[m.result_id];
+        if (!resEntry) {
+          if (contractIds.has(m.result_id)) {
+            metricConfusions.push(`metrics.${mId}.result_id="${m.result_id}" 误填了 contract_id（应绑定 analysis-results.results 中的具体 scalar result_id）`);
+          } else {
+            metricErrors.push(`metrics.${mId}.result_id="${m.result_id}" 在 analysis-results.json 中不存在`);
+          }
+          continue;
+        }
+        if (resEntry.kind !== 'scalar') {
+          metricErrors.push(`metrics.${mId}.result_id="${m.result_id}" 的 kind 是 ${resEntry.kind}，标量指标只能绑定 scalar`);
+        }
+        if (m.unit === '%' && m.format !== 'percent') {
+          metricErrors.push(`metrics.${mId} 使用 unit="%" 时必须声明 format="percent"`);
+        }
+        if (m.format === 'percent' && !m.input_scale) {
+          metricErrors.push(`metrics.${mId} 声明 format="percent" 时必须指定 input_scale="fraction"|"percent"`);
+        }
+      }
+
+      // Also check contract-vs-result confusion in facts/judgments/charts result_refs
+      const checkRefClosure = (ownerLabel, refs) => {
+        const missing = [];
+        for (const id of refs ?? []) {
+          if (!resultIds.has(id)) {
+            if (contractIds.has(id)) {
+              metricConfusions.push(`${ownerLabel} 的 result_refs 误填了 contract_id "${id}"`);
+            } else {
+              missing.push(`${ownerLabel}:${id}`);
+            }
+          }
+        }
+        return missing;
+      };
+      const missingResultRefs = [
+        ...spec.facts.flatMap((f) => checkRefClosure(`fact(${f.fact_id})`, f.result_refs)),
+        ...spec.judgments.flatMap((j) => checkRefClosure(`judgment(${j.judgment_id})`, j.result_refs)),
+        ...spec.sections.flatMap((s) => (s.charts ?? []).flatMap((c) => checkRefClosure(`chart(${c.view_id})`, c.result_refs))),
+      ];
+
+      if (metricConfusions.length > 0) {
+        record(
+          'metric_contract_result_confusion',
+          'metric contracts and result bindings remain strictly separated',
+          false,
+          metricConfusions.join('；'),
+        );
+      } else {
+        record('metric_contract_result_separation', 'metric contracts and result bindings remain strictly separated', true);
+      }
+      record(
+        'report_metric_and_result_refs_close',
+        'report scalar metric bindings and result_refs resolve',
+        metricErrors.length === 0 && missingResultRefs.length === 0,
+        [...metricErrors, ...missingResultRefs].join('；'),
+      );
+
+      // Gate 6a: Fact/Judgment closure & failed fact ban & action integrity
+      const missingFactRefs = [];
+      const failedFactUsages = [];
+      for (const j of spec.judgments) {
+        for (const fid of j.fact_refs) {
+          const f = factMap.get(fid);
+          if (!f) {
+            missingFactRefs.push(`${j.judgment_id}->${fid}`);
+          } else if (f.robustness_status === 'failed') {
+            failedFactUsages.push(`${j.judgment_id}->${fid}`);
+          }
+        }
+      }
+      for (const s of spec.sections) {
+        for (const fid of s.fact_refs ?? []) {
+          const f = factMap.get(fid);
+          if (!f) missingFactRefs.push(`section(${s.id})->${fid}`);
+          else if (f.robustness_status === 'failed') failedFactUsages.push(`section(${s.id})->${fid}`);
+        }
+      }
+      record(
+        'fact_refs_close',
+        'judgment and section fact_refs resolve to facts[]',
+        missingFactRefs.length === 0,
+        missingFactRefs.join(', '),
+      );
+      record(
+        'failed_fact_in_judgment',
+        'failed facts never enter judgments or report sections',
+        failedFactUsages.length === 0,
+        failedFactUsages.length ? `robustness_status="failed" 的事实禁止进入判断或正文：${failedFactUsages.join(', ')}` : '',
+      );
+
+      const actionViolations = [];
+      for (const j of spec.judgments) {
+        if (['direct', 'test-first', 'data-needed'].includes(j.action_status) && isBlank(j.action)) {
+          actionViolations.push(`${j.judgment_id}: action_status=${j.action_status} 必须填写非空 action`);
+        }
+        if (j.claim_status === 'exploratory' && j.action_status === 'direct') {
+          actionViolations.push(`${j.judgment_id}: claim_status="exploratory" 禁止升级为 action_status="direct"`);
+        }
+      }
+      record(
+        'judgment_action_integrity',
+        'judgment action_status and exploratory discipline hold',
+        actionViolations.length === 0,
+        actionViolations.join('；'),
+      );
+
+      // Hero & Section judgment references + optional title/status consistency
+      const allJudgmentRefs = [
+        spec.hero.judgment_id,
+        ...spec.hero.conclusions.map((c) => c.judgment_id),
+        ...spec.sections.map((s) => s.judgment_id),
+      ];
+      const missingJudgments = allJudgmentRefs.filter((id) => !judgmentMap.has(id));
+      record(
+        'judgment_refs_close',
+        'hero, conclusions, and sections reference declared judgments[]',
+        missingJudgments.length === 0,
+        missingJudgments.join(', '),
+      );
+
+      const badTargets = spec.hero.conclusions.filter((c) => !sectionIdSet.has(c.target)).map((c) => c.target);
+      record(
+        'conclusion_targets_close',
+        'hero conclusions target existing section ids',
+        badTargets.length === 0,
+        badTargets.join(', '),
+      );
+
+      const titleDrift = [];
+      const heroJ = judgmentMap.get(spec.hero.judgment_id);
+      if (heroJ) {
+        if (spec.hero.headline && spec.hero.headline !== heroJ.title) {
+          titleDrift.push(`hero.headline 与 judgments.${heroJ.judgment_id}.title 不一致`);
+        }
+        if (spec.hero.action_status && spec.hero.action_status !== heroJ.action_status) {
+          titleDrift.push(`hero.action_status 与 judgments.${heroJ.judgment_id}.action_status 不一致`);
+        }
+      }
+      for (const c of spec.hero.conclusions) {
+        const cj = judgmentMap.get(c.judgment_id);
+        if (cj && c.title && c.title !== cj.title) {
+          titleDrift.push(`conclusion(${c.judgment_id}).title 与 judgment.title 不一致`);
+        }
+      }
+      for (const s of spec.sections) {
+        const sj = judgmentMap.get(s.judgment_id);
+        if (sj && s.title && s.title !== sj.title) {
+          titleDrift.push(`section(${s.id}).title 与 judgments.${sj.judgment_id}.title 不一致`);
+        }
+      }
+      record(
+        'judgment_title_consistency',
+        'explicit hero/section titles match judgments[] without drift',
+        titleDrift.length === 0,
+        titleDrift.join('；'),
+      );
+
+      // Gate 4: Unbound raw prose numbers & {{metric:*}} token validity / duplicate unit check
+      const metricTokenRe = /\{\{metric:([a-z][a-z0-9_-]*)\}\}/g;
+      const unknownTokens = [];
+      const dupUnits = [];
+      const unboundProse = [];
+
+      const inspectProseField = (label, value, { checkUnbound = true } = {}) => {
+        if (isBlank(value)) return;
+        const str = String(value);
+        for (const m of str.matchAll(metricTokenRe)) {
+          const metric = spec.metrics[m[1]];
+          if (!metric) {
+            unknownTokens.push(`${label}: {{metric:${m[1]}}}`);
+            continue;
+          }
+          const unit = metric.format === 'percent' ? '%' : (metric.unit ?? '');
+          if (unit) {
+            const tail = str.slice(m.index + m[0].length);
+            const escapedUnit = unit.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            if (new RegExp(`^\\s*${escapedUnit}`).test(tail)) {
+              dupUnits.push(`${label}: {{metric:${m[1]}}} 后重复单位 "${unit}"`);
+            }
+          }
+        }
+        if (checkUnbound) {
+          const rawNums = findUnboundProseNumbers(str);
+          if (rawNums.length > 0) {
+            unboundProse.push(`${label}: [${rawNums.join(', ')}]`);
+          }
+        }
+      };
+
+      inspectProseField('hero.headline', spec.hero.headline);
+      inspectProseField('hero.answer', spec.hero.answer);
+      inspectProseField('hero.action', spec.hero.action);
+      inspectProseField('hero.limitation', spec.hero.limitation);
+      (spec.hero.evidence ?? []).forEach((v, i) => inspectProseField(`hero.evidence[${i}]`, v));
+      (spec.hero.conclusions ?? []).forEach((c, i) => {
+        inspectProseField(`hero.conclusions[${i}].title`, c.title);
+        inspectProseField(`hero.conclusions[${i}].summary`, c.summary);
+      });
+      spec.facts.forEach((f) => {
+        inspectProseField(`facts.${f.fact_id}.title`, f.title);
+        inspectProseField(`facts.${f.fact_id}.text`, f.text);
+      });
+      spec.judgments.forEach((j) => {
+        inspectProseField(`judgments.${j.judgment_id}.title`, j.title);
+        inspectProseField(`judgments.${j.judgment_id}.interpretation`, j.interpretation);
+        inspectProseField(`judgments.${j.judgment_id}.decision_change`, j.decision_change);
+        inspectProseField(`judgments.${j.judgment_id}.limitation`, j.limitation);
+        inspectProseField(`judgments.${j.judgment_id}.action`, j.action);
+        (j.counterevidence ?? []).forEach((c, i) => inspectProseField(`judgments.${j.judgment_id}.counterevidence[${i}]`, c));
+      });
+      spec.sections.forEach((s) => {
+        inspectProseField(`sections.${s.id}.title`, s.title);
+        inspectProseField(`sections.${s.id}.lede`, s.lede);
+        if (s.table && Array.isArray(s.table.rows)) {
+          s.table.rows.forEach((row, rIdx) => {
+            if (!Array.isArray(row)) return;
+            row.forEach((cell, cIdx) => {
+              if (typeof cell === 'string') {
+                inspectProseField(`sections.${s.id}.table.rows[${rIdx}][${cIdx}]`, cell);
+              }
+            });
+          });
+        }
+      });
+      (spec.next_steps ?? []).forEach((v, i) => inspectProseField(`next_steps[${i}]`, v));
+
+      const unboundKpis = [];
+      (spec.hero.kpis ?? []).forEach((k, i) => {
+        if (k.metric) {
+          if (!spec.metrics[k.metric]) unknownTokens.push(`hero.kpis[${i}].metric=${k.metric}`);
+        } else if (k.value !== undefined && /\d/.test(String(k.value))) {
+          unboundKpis.push(`hero.kpis[${i}]("${k.label}") 使用裸数字 value=${k.value} 而未绑定 metric`);
+        }
+        inspectProseField(`hero.kpis[${i}].note`, k.note, { checkUnbound: false });
+      });
+
+      record(
+        'metric_tokens_valid',
+        'all {{metric:*}} tokens resolve without duplicate units',
+        unknownTokens.length === 0 && dupUnits.length === 0,
+        [...unknownTokens, ...dupUnits].join('；'),
+      );
+      record(
+        'unbound_prose_number',
+        'prose fields contain zero unbound raw numbers outside {{metric:*}}',
+        unboundProse.length === 0,
+        unboundProse.length
+          ? `正文存在未绑定 {{metric:*}} 占位符的手写裸数字（请绑定到 analysis-results.json 的指标）：${unboundProse.join('；')}`
+          : '',
+      );
+      if (unboundKpis.length > 0) {
+        record('kpi_unbound_value', 'hero KPIs bind scalar metrics instead of raw numeric values', false, unboundKpis.join('；'));
+      }
+
+      // Gate 5: Charts & planned_views[] closure
+      const charts = spec.sections.flatMap((s) => s.charts ?? []);
+      const planViewMap = new Map(plan.planned_views.map((v) => [v.view_id, v]));
+      const renderedViewIds = new Set(charts.map((c) => c.view_id));
+
+      const nonRetainedCharts = charts
+        .filter((c) => {
+          const pv = planViewMap.get(c.view_id);
+          return !pv || !['keep', 'appendix'].includes(pv.status);
+        })
+        .map((c) => `${c.view_id}(status=${planViewMap.get(c.view_id)?.status ?? 'undeclared'})`);
+      record(
+        'chart_view_not_retained',
+        'all rendered charts bind keep/appendix planned_views',
+        nonRetainedCharts.length === 0,
+        nonRetainedCharts.length ? `图表绑定了未声明或已拒绝的 view_id：${nonRetainedCharts.join(', ')}` : '',
+      );
+
+      const omittedKeepViews = plan.planned_views
+        .filter((v) => v.status === 'keep' && !renderedViewIds.has(v.view_id) && isBlank(v.omission_reason))
+        .map((v) => v.view_id);
+      record(
+        'planned_view_omitted',
+        'all keep planned_views are rendered or explain omission_reason',
+        omittedKeepViews.length === 0,
+        omittedKeepViews.length
+          ? `planned_views 中 status="keep" 的视图未呈现在 charts[] 中且缺少 omission_reason：${omittedKeepViews.join(', ')}`
+          : '',
+      );
+
+      const chartSeries = charts.map((c) => results.results[c.data_ref]);
+      record(
+        'chart_series_resolve',
+        'chart data_ref bindings resolve to non-empty series',
+        chartSeries.every((r) => r?.kind === 'series' && Array.isArray(r.value) && r.value.length > 0),
+      );
+      record(
+        'chart_reading_guides',
+        'all charts explain focus, comparison, and signal in reading_guide',
+        charts.every((c) => !isBlank(c.reading_guide?.focus) && !isBlank(c.reading_guide?.comparison) && !isBlank(c.reading_guide?.signal)),
+      );
+      let expectedChartHashes = [];
+      try {
+        expectedChartHashes = charts.map((c, i) => {
+          if (chartSeries[i]?.kind !== 'series') throw new Error(`missing series for ${c.data_ref}`);
+          return sha256(JSON.stringify(extractChartValues(c.type, chartSeries[i].value)));
+        });
+        record('chart_series_shapes_valid', 'chart series numeric shapes are valid and finite', true);
+      } catch (err) {
+        record('chart_series_shapes_valid', 'chart series numeric shapes are valid and finite', false, err.message);
+      }
+
+      // Gate 6b: Classification audit (language-agnostic + row_id binding + exploratory lock)
+      validateClassificationGate(runDir, plan, spec, manifest, record);
+
+      // Gate 6c: Cross-box Quali evidence_refs[] resolution & provenance anti-laundering check
+      const qualiEvRes = resolveQualiEvidenceRefs(runDir, spec);
+      if (qualiEvRes.citedCount > 0) {
+        if (qualiEvRes.integrityErrors.length > 0) {
+          record(
+            'quali_evidence_integrity',
+            'imported Quali verified_analysis evidence-index.json integrity',
+            false,
+            qualiEvRes.integrityErrors.join('；'),
+          );
+        }
+        record(
+          'quali_evidence_not_found',
+          'all cited Quali evidence_refs resolve to imported verified_analysis evidence-index.json',
+          qualiEvRes.missing.length === 0,
+          qualiEvRes.missing.length
+            ? `report-spec.json 引用了未在已导入 Quali verified_analysis (evidence-index.json) 中登记的 evidence_id：${qualiEvRes.missing.join(', ')}`
+            : '',
+        );
+        record(
+          'quali_evidence_summary_forbidden',
+          'cited Quali evidence_refs never launder provenance=summary sources across boxes',
+          qualiEvRes.summaryViolations.length === 0,
+          qualiEvRes.summaryViolations.length
+            ? `禁止跨箱引用 provenance="summary" 的定性原音证据（禁止洗白二次摘要）：${qualiEvRes.summaryViolations.join('；')}`
+            : '',
+        );
+        if (
+          qualiEvRes.integrityErrors.length === 0
+          && qualiEvRes.missing.length === 0
+          && qualiEvRes.summaryViolations.length === 0
+        ) {
+          record(
+            'quali_evidence_refs_resolved',
+            'all cited Quali evidence_refs traced cleanly to verified primary/secondary evidence',
+            true,
+            `${qualiEvRes.resolved.size} 条定性原音证据已回源核验`,
+          );
+        }
+      }
+
+      // Gate 8a: CP0 confirmation scope presence
+      const methodologyText = (spec.methodology ?? [])
+        .map((m) => `${m.title} ${Array.isArray(m.content) ? m.content.join(' ') : m.content}`)
+        .join('\n');
+      const hasConfirmationScope = !isBlank(spec.confirmation_scope)
+        || !isBlank(plan.confirmation_scope)
+        || CONFIRMATION_SCOPE_RE.test(methodologyText);
+      record(
+        'confirmation_scope_missing',
+        'report or plan records CP0 confirmation scope for methodology',
+        hasConfirmationScope,
+        hasConfirmationScope
+          ? ''
+          : '缺少 CP0 方案确认范围（请在 plan.confirmation_scope、report-spec.confirmation_scope 或 methodology[] 中用一句话写明批准了什么、未批准什么）',
+      );
+
+      // Gate 8b: Causal overclaim guard when plan has no causal identification design
+      if (!hasCausalIdentificationDesign(plan)) {
+        const causalHits = [];
+        for (const f of spec.facts) {
+          if (f.evidence_level === 'causal') {
+            causalHits.push(`facts.${f.fact_id}.evidence_level="causal"`);
+          }
+          for (const h of findCausalOverclaims(`${f.title}。${f.text}`)) {
+            causalHits.push(`facts.${f.fact_id}: "${h}"`);
+          }
+        }
+        for (const j of spec.judgments) {
+          for (const h of findCausalOverclaims(`${j.title}。${j.interpretation}。${j.decision_change}`)) {
+            causalHits.push(`judgments.${j.judgment_id}: "${h}"`);
+          }
+        }
+        for (const h of findCausalOverclaims(`${spec.hero.headline ?? ''}。${spec.hero.answer}`)) {
+          causalHits.push(`hero: "${h}"`);
+        }
+        record(
+          'causal_overclaim',
+          'observational analysis avoids unqualified causal overclaims',
+          causalHits.length === 0,
+          causalHits.length
+            ? `当前方案未声明实验/准实验因果识别设计（causal_design），禁止断言因果结论：${causalHits.join('；')}`
+            : '',
+        );
+      } else {
+        record('causal_design_declared', 'causal identification design declared in plan', true);
+      }
+
+      if (stage === 'preflight') {
+        record('preflight_ready', 'preflight does not require rendered files', true);
+      }
+
+      if (stage === 'final') {
+        const hasHtml = exists('analysis-report.html');
+        const hasMd = exists('analysis-report.md');
+        record('report_html_present', 'analysis-report.html present', hasHtml, hasHtml ? '' : '缺少 analysis-report.html（请先运行 quanti.mjs render）');
+        record('report_md_present', 'analysis-report.md present', hasMd, hasMd ? '' : '缺少 analysis-report.md（请先运行 quanti.mjs render）');
+
+        if (hasHtml) {
+          const html = raw('analysis-report.html');
+          const readMeta = (name) => html.match(new RegExp(`<meta\\s+name=["']${name}["']\\s+content=["']([^"']+)["']`, 'i'))?.[1];
+          for (const [metaName, fileName] of [
+            ['quanti-spec-sha256', 'report-spec.json'],
+            ['quanti-results-sha256', 'analysis-results.json'],
+            ['quanti-plan-sha256', 'plan.json'],
+          ]) {
+            const actual = readMeta(metaName);
+            const expectedHash = sha256(raw(fileName));
+            record(
+              `html_${metaName.replaceAll('-', '_')}`,
+              `HTML ${metaName.replace('quanti-', '')} fingerprint`,
+              actual === expectedHash,
+              actual === expectedHash ? '' : `期望 ${expectedHash}，实际 ${actual ?? '缺失'}`,
+            );
+          }
+          const artVer = readMeta('artifact-version');
+          record(
+            'html_artifact_version',
+            'HTML includes deterministic artifact-version meta anchor',
+            Boolean(artVer && /^sha256:[a-f0-9]{16,64}$/.test(artVer)),
+            artVer ? '' : '缺少 <meta name="artifact-version" content="sha256:...">',
+          );
+
+          record(
+            'html_basic_structure',
+            'HTML basic structure',
+            /<!doctype html>/i.test(html) && /<main[\s>]/i.test(html) && /<h1[\s>]/i.test(html),
+          );
+
+          const reportCheck = validateReportHtml(html, { path: file('analysis-report.html') });
+          for (const w of reportCheck.warnings) {
+            warnings.push(`analysis-report.html: [${w.code}] ${w.message}`);
+          }
+          record(
+            'html_offline_contract',
+            'analysis-report.html satisfies the offline contract',
+            reportCheck.valid,
+            (reportCheck.errors || []).map((e) => `[${e.code}] ${e.message}`).join('；'),
+          );
+
+          const hasUnresolvedHtml = /\{\{[A-Z0-9_:.-]+\}\}|(?:>\s*|=["'])(?:NaN|Infinity|undefined|null|\[object Object\])(?:\s*<|["'])/i.test(html);
+          record('html_no_unresolved_output', 'HTML contains no unresolved tokens or NaN/undefined artifacts', !hasUnresolvedHtml);
+
+          const renderedHashes = [...html.matchAll(/class="chart-card"[^>]*data-render-values-sha256="([a-f0-9]{64})"/g)].map((m) => m[1]);
+          const chartsMatch = expectedChartHashes.length === renderedHashes.length
+            && renderedHashes.every((v, i) => v === expectedChartHashes[i]);
+          record(
+            'html_chart_render_fingerprints',
+            'rendered chart values match result series',
+            chartsMatch,
+            chartsMatch ? '' : `渲染图数量或逐点哈希不匹配（期望 ${expectedChartHashes.length} 张，实得 ${renderedHashes.length} 张）`,
+          );
+        }
+
+        if (hasMd) {
+          const actualMd = raw('analysis-report.md');
+          const hasUnresolvedMd = /\{\{[A-Z0-9_:.-]+\}\}|\b(?:NaN|Infinity|undefined)\b|\[object Object\]/.test(actualMd);
+          record('markdown_no_unresolved_output', 'Markdown contains no unresolved tokens or NaN/undefined artifacts', !hasUnresolvedMd);
+
+          try {
+            const compiledMetrics = compileMetrics(spec, results);
+            const expectedMd = renderMarkdown(spec, compiledMetrics, results, plan, {
+              qualiEvidence: qualiEvRes.resolved,
+            });
+            const expectedNumbers = new Set(findUnboundProseNumbers(expectedMd).map((n) => n.replace(/,/g, '')));
+            const actualNumbers = findUnboundProseNumbers(actualMd).map((n) => n.replace(/,/g, ''));
+            const driftedNumbers = [...new Set(actualNumbers.filter((n) => !expectedNumbers.has(n)))];
+            record(
+              'markdown_number_drift',
+              'rendered Markdown numbers match compiled single-source metrics and series',
+              driftedNumbers.length === 0,
+              driftedNumbers.length
+                ? `analysis-report.md 中出现与单一事实源不符的漂移数字：${driftedNumbers.join(', ')}（禁止直接手改 Markdown，请修改 report-spec.json 后重新执行 quanti.mjs render）`
+                : '',
+            );
+            record(
+              'markdown_sync_mismatch',
+              'analysis-report.md stays in exact sync with report-spec.json single-source compile',
+              actualMd === expectedMd,
+              actualMd === expectedMd
+                ? ''
+                : 'analysis-report.md 与 report-spec.json 单源编译产物不一致（请回写 report-spec.json 后运行 quanti.mjs render 重新编译）',
+            );
+          } catch (err) {
+            record('markdown_compile_check', 'Markdown single-source compile verification', false, err.message);
+          }
+        }
+      }
+    }
+  }
+
+  let handoff = null;
+  if (stage === 'final' && errors.length === 0 && !options.noHandoff) {
+    const specForHandoff = exists('report-spec.json') ? readJson('report-spec.json') : null;
+    handoff = registerVerifiedAnalysisHandoff(runDir, profile, plan, specForHandoff, options, record);
+  }
+
+  return {
+    valid: errors.length === 0,
+    stage,
+    run_dir: runDir,
+    checks,
+    warnings,
+    errors,
+    handoff,
+  };
+}
+
+export function formatCheckReport(report, asJson = false) {
+  if (asJson) return JSON.stringify(report, null, 2);
+  const lines = [];
+  for (const c of report.checks) {
+    lines.push(`${c.ok ? 'PASS' : 'FAIL'} ${c.name}${c.detail ? ` — ${c.detail}` : ''}`);
+  }
+  for (const w of report.warnings) {
+    lines.push(`WARN ${w}`);
+  }
+  if (!report.valid) {
+    lines.push(`FAIL QuantiBox ${report.stage} check (${report.errors.length} failure(s) out of ${report.checks.length} checks).`);
+  } else {
+    lines.push(`PASS official QuantiBox ${report.stage} check (${report.checks.length} checks). It proves contracts, bindings, guardrails, and rendering integrity.`);
+  }
+  return lines.join('\n');
+}
+
+export function runCheckCommand(argv) {
+  const parsed = parseStrictArgs(argv, {
+    booleans: ['--register-handoff', '--no-handoff', '--json'],
+    values: ['--stage', '--provenance'],
+  });
+  if (parsed.help) return { code: 0, stdout: CHECK_HELP.trimEnd() };
+
+  const runDir = parsed.positionals[0] ?? '.';
+  const stage = strFlag(parsed.flags, '--stage') ?? 'auto';
+  const quickProvenance = strFlag(parsed.flags, '--provenance');
+  if (quickProvenance !== undefined && !VALID_QUICK_PROVENANCES.has(quickProvenance)) {
+    cliFail(`非法 --provenance "${quickProvenance}"；允许：primary | secondary | press`);
+  }
+
+  const report = checkRun(runDir, {
+    stage,
+    registerHandoff: Boolean(parsed.flags['--register-handoff']),
+    noHandoff: Boolean(parsed.flags['--no-handoff']),
+    quickProvenance,
+  });
+
+  return {
+    code: report.valid ? 0 : 1,
+    stdout: formatCheckReport(report, Boolean(parsed.flags['--json'])),
+  };
+}

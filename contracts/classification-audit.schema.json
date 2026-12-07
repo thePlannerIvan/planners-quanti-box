@@ -1,29 +1,77 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "QuantiBox deep classification audit",
+  "title": "QuantiBox row-level classification audit v2",
   "type": "object",
-  "required": ["schema_version", "sample_plan", "first_review", "second_review", "disagreements", "revision_impact", "status"],
+  "required": [
+    "schema_version",
+    "sample_plan",
+    "review_rounds",
+    "revision_delta",
+    "disagreements",
+    "status"
+  ],
   "properties": {
-    "schema_version": { "const": "1.0" },
+    "schema_version": { "const": "2.0" },
     "sample_plan": { "type": "string", "minLength": 1 },
-    "first_review": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/review" } },
-    "second_review": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/review" } },
-    "disagreements": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-    "revision_impact": { "type": "string", "minLength": 1 },
-    "status": { "enum": ["passed", "exploratory", "failed"] }
-  },
-  "$defs": {
-    "review": {
+    "agreement_threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+    "review_rounds": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["round", "sampled_rows"],
+        "properties": {
+          "round": { "type": "integer", "minimum": 1 },
+          "summary": { "type": "string" },
+          "sampled_rows": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["row_id", "initial_label", "reviewed_label", "agreed", "note"],
+              "properties": {
+                "row_id": { "type": "string", "minLength": 1 },
+                "initial_label": { "type": "string", "minLength": 1 },
+                "reviewed_label": { "type": "string", "minLength": 1 },
+                "agreed": { "type": "boolean" },
+                "note": { "type": "string", "minLength": 1 }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "revision_delta": {
       "type": "object",
-      "required": ["class_id", "sample_size", "error_count", "notes"],
+      "required": ["changed_rows", "total_rows", "share_changed", "class_shift_summary"],
       "properties": {
-        "class_id": { "type": "string", "minLength": 1 },
-        "sample_size": { "type": "integer", "minimum": 1 },
-        "error_count": { "type": "integer", "minimum": 0 },
-        "notes": { "type": "string", "minLength": 1 }
+        "changed_rows": { "type": "integer", "minimum": 0 },
+        "total_rows": { "type": "integer", "minimum": 1 },
+        "share_changed": { "type": "number", "minimum": 0, "maximum": 1 },
+        "class_shift_summary": { "type": "string", "minLength": 1 }
       },
       "additionalProperties": false
-    }
+    },
+    "disagreements": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "baseline_alignment": {
+      "type": ["object", "null"],
+      "required": ["has_baseline"],
+      "properties": {
+        "has_baseline": { "type": "boolean" },
+        "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+        "agreement_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "confusion_matrix": { "type": ["object", "array"] },
+        "by_confidence": { "type": ["object", "array"] },
+        "passed": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "status": { "enum": ["passed", "exploratory", "failed"] }
   },
   "additionalProperties": false
 }

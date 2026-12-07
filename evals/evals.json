@@ -1,28 +1,27 @@
 [
   {
     "id": "engineering-smoke",
-    "prompt": "对 smoke-data.csv 做数据盘点，使用已有 smoke 确认记录与结果，把 smoke-report-spec.json 渲染为 HTML 并验证。",
-    "expected_behavior_change": "脚本要求确认记录，完成内联 SVG HTML、阅读预算、单位与工程验证。",
+    "prompt": "对 smoke-data.csv 做数据盘点，使用已有 smoke-plan.json 与结果，把 smoke-report-spec.json 编译为 HTML 与完整 Markdown 并通过 final 门禁。",
+    "expected_behavior_change": "通过 quanti.mjs check/render 产出 22 图表体系内联 SVG HTML 与完整 Markdown，锁定指纹与单位门禁。",
     "files": [
       "evals/fixtures/smoke-data.csv",
-      "evals/fixtures/smoke-execution-brief.json",
-      "evals/fixtures/smoke-findings-ledger.json",
-      "evals/fixtures/smoke-judgment-ledger.json",
+      "evals/fixtures/smoke-plan.json",
       "evals/fixtures/smoke-analysis-results.json",
-      "evals/fixtures/smoke-report-spec.json"
+      "evals/fixtures/smoke-report-spec.json",
+      "evals/fixtures/smoke-classification-audit.json"
     ],
     "assertions": [
       "data profile 报告 8 行、6 列",
       "结果汇总包含 A/B 两组且分母不丢失",
       "HTML 不含 CDN 依赖或未替换占位符",
       "HTML 页眉包含标准署名水印（阿祖不看 TVC · demyth.info）的屏幕与打印水印，不存在 QUANTI BOX 中央/右下角水印",
-      "HTML 包含图表数据表格降级、打印和 reduced-motion 样式",
+      "HTML 包含图表数据表格降级、打印和 reduced-motion 样式，且含 <meta name=\"artifact-version\">",
       "结论卡可跳转到对应证据章节",
       "每张图可复制数据并下载 CSV/SVG",
-      "HTML 与 brief / findings / judgment / report spec / results 指纹一致",
-      "Hero 和章节只引用正式 judgment/finding；finding 可回到具体 result 与 metric contract",
+      "HTML 与 plan / report-spec / analysis-results 指纹一致，且完整输出 Markdown 底层数据表与反证",
+      "Hero 和章节只引用统一 report-spec 中的正式 judgment/fact；fact 可回到具体 result 与 metric contract",
       "百分比尺度与单位显式，重复单位直接失败",
-      "时序图包含刻度与网格，标题使用非衬线视觉系统"
+      "时序图包含格式化刻度与水平发丝网格，采用 FT/Economist 编辑视觉系统"
     ]
   },
   {

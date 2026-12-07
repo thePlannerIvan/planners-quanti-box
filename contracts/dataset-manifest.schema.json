@@ -4,8 +4,35 @@
   "type": "object",
   "required": ["schema_version", "source_snapshot_sha256", "tables"],
   "properties": {
-    "schema_version": { "const": "1.0" },
+    "schema_version": { "enum": ["1.0", "2.0"] },
     "source_snapshot_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "dedup_policy": {
+      "type": ["object", "null"],
+      "additionalProperties": true
+    },
+    "coercion_summary": {
+      "type": ["object", "null"],
+      "additionalProperties": true
+    },
+    "join_checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "quali_handoff": {
+      "type": ["object", "null"],
+      "additionalProperties": true
+    },
+    "generated_at": { "type": "string", "format": "date-time" },
     "tables": {
       "type": "array",
       "minItems": 1,
@@ -17,7 +44,16 @@
           "path": { "type": "string", "minLength": 1 },
           "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
           "row_count": { "type": "integer", "minimum": 0 },
-          "observation_unit": { "type": "string", "minLength": 1 }
+          "canonical_row_count": { "type": "integer", "minimum": 0 },
+          "duplicate_rows": { "type": "integer", "minimum": 0 },
+          "dropped_duplicate_rows": { "type": "integer", "minimum": 0 },
+          "entity_key": { "type": ["string", "null"] },
+          "dedup_policy": { "type": ["string", "null"] },
+          "observation_unit": { "type": "string", "minLength": 1 },
+          "columns": {
+            "type": "array",
+            "items": { "type": "object", "additionalProperties": true }
+          }
         },
         "additionalProperties": false
       }

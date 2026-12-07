@@ -1,54 +1,50 @@
-# 咨询式图表选择与表达
+# 出版级咨询图表选择与表达（22 种内联 SVG 图型）
 
-图表的任务是让比较关系一眼成立，不是展示“这里有数据”。优先使用共同尺度上的位置与长度，减少装饰和无意义交互。
+图表的任务是让比较关系一眼成立，优先使用共同尺度上的位置与长度。本箱所有图表与报告外壳锁定 **FT / Economist Editorial Data-Viz** 五组正向风格领词：
 
-## 从关系选图
+1. **`High Data-Ink Ratio`**：删去冗余外框、竖向网格噪声、重复图例与装饰元素。
+2. **`Monochrome-plus-One Focal Accent`**：平静编辑纸面（`#F7F8F9` / `#FFFFFF`）+ 深炭墨（`#171C22`）+ 中性灰阶（`#B8C2CC` / `#8C98A4`）+ **唯一深钢蓝焦点（`#1E5B88`）**；克制砖红（`#B84A39`）仅用于负向或告警语义。
+3. **`Direct Labeling`**：格式化数值与系列名直接标在柱端、线端与关键数据点旁（自带白色描边光晕防止参考线穿字），尽可能消除来回对照图例的眼动成本。
+4. **`Whisper Axes & Hairline Grid`**：极轻 `1px` 水平发丝网格（`#E4E8EC`）与浅灰基线（`#B6C0C9`）；在已有直标值的水平条形/点图上省去多余底部 X 轴刻度噪声。
+5. **`Tabular Typographic Hierarchy`**：全量 `font-variant-numeric: tabular-nums`，字阶严格区分「结论标题 > 直标焦点值 > 刻度与次级系列 > 来源与分母脚标」，图内最小字号 `>= 11.5px`。
 
-| 阅读任务 | 首选 | 必须表达 | 避免 |
-|---|---|---|---|
-| 排名/差距 | 有序水平条、dot plot | 排序、直接标签、重点项 | 彩虹色、圆角糖果柱 |
-| 与目标/均值偏离 | diverging bar、dot + reference | 基准线、正负方向、差值 | 只报绝对值 |
-| 两端变化 | dumbbell、slope | 起点、终点、变化量 | 两张分离柱图 |
-| 时间趋势 | 折线、小倍数 | Y 刻度、关键点、部分期间 | 无刻度折线、过度平滑 |
-| 分布 | 直方、箱线、interval、strip | 中位/区间、n、异常 | 单根均值柱 |
-| 关联 | 散点、hexbin | 两轴、基准/趋势、样本 | 用折线连接无序点 |
-| 构成 | 100%堆叠、小倍数 | 分母、排序、直接标签 | 类别过多的饼图 |
-| 漏斗/队列 | 阶段表、cohort heatmap | 事件定义、分母、截尾 | 把非顺序互动硬画漏斗 |
-| 联合构成 | heatmap / matrix、100% 堆叠 | 行列定义、单元格分母 | 拆成多张无法对照的柱图 |
-| 二维决策 | bubble / quadrant | 两轴口径、气泡规模、基准线 | 任意切象限、把相关当因果 |
-| 多组路径 | small-multiple line / slope | 共同刻度、起止点、部分期间 | 用过多颜色和图例迫使读者对照 |
+## 渲染器内置五条硬工艺底线
 
-选图必须在关系被计算与审查后发生。图表复杂度不等于分析深度；数据只有单变量时，明确说明关系不足，不用装饰性图表补偿。
+- **动态中英文留白与两行折行**：按中英字符实宽动态计算左右边距，超长中文标签自动两行优雅折行；柱宽与行高按条目数自适应，3 项不臃肿、15 项不挤扁。
+- **确定性标签防碰撞**：坡度图左右双侧 Y 推开、折线/双轴标签避让、散点/气泡二维包围盒避让。
+- **同源刻度格式化**：所有坐标轴刻度复用指标的 `percent / compact / currency / unit / digits / input_scale` 格式化器，杜绝百分比轴吐出裸小数 `0.0` 或将 `0.17%–2.1%` 压扁到 `0–100%`。
+- **Fail-Fast 异常与轴压扁拦截**：遇到 `NaN`、`Infinity`、`undefined`、`[object Object]`、非有限 SVG 坐标、重复单位（`%%`）、四位以上长浮点，或在未显式声明 `zero_baseline: true` 时数据跨度占轴跨度 `< 15%` 立即阻断编译。
+- **单源双格式指纹锁**：全部 22 种图型自动输出逐点 `data-render-values-sha256` 并同步编译完整 Markdown 底层数据表。
 
-## 咨询式视觉语法
+## 22 种图型从关系选型与 `data_ref` 契约
 
-- 默认使用炭灰数据和浅灰辅助线；每张图最多一个主高亮蓝，正负语义才使用绿/红。
-- 标题写判断，副标题写口径；图中直接标重点，来源、时间、n 和边界放在图下小字。
-- 删除不帮助比较的外框、阴影、图例和点标记。网格线只保留用于估读的主刻度。
-- 重点来自业务问题，不自动把最大值涂亮。
-- 条形从 0 开始；折线截断需清楚刻度；百分比显示合理的 0/100 或业务基准。
-- 小样本与不确定性使用区间、淡化、纹理或明确文字，不只靠颜色。
+| # | 图型 `type` | 适用阅读任务 | `data_ref` 序列条目结构 | 关键可选属性 |
+|---|---|---|---|---|
+| 01 | `bar` | 排序与绝对量差距 | `{ label, value, highlight? }` | `benchmark`, `benchmark_label` |
+| 02 | `diverging-bar` | 相对基准/零轴的正负偏离 | `{ label, value, highlight? }` | 正负值自动留白防左标碰撞 |
+| 03 | `dot` | 高密度排序或非零起点比较 | `{ label, value, highlight? }` | `benchmark`, `zero_baseline` |
+| 04 | `line` | 单序列时间趋势与节点冲击 | `{ label, value, low?, high?, highlight? }` | `zero_baseline`, `confidence_band`, `events[]`, `shaded_periods[]` |
+| 05 | `scatter` | 双连续变量关联与异常点 | `{ label, x, y, highlight? }` | `x_label`, `y_label`, `x_format`/`y_format`, `trendline: true`, `x_benchmark`, `y_benchmark` |
+| 06 | `dumbbell` | 两端（前后/AB）位移差值 | `{ label, start, end, highlight? }` | `start_label`, `end_label` |
+| 07 | `slope` | 两期位次翻转与斜率对比 | `{ label, start, end, highlight?, tone? }` | `start_label`, `end_label`, `zero_baseline`（双列斜线 + 左右防碰撞） |
+| 08 | `stacked-bar` | 绝对总量 + 内部构成 | `{ label, segments: [{ label, value }] }` | 自动多行折行图例 + 柱端总计 |
+| 09 | `normalized-stacked-bar` | 同分母 100% 占比结构对比 | `{ label, segments: [{ label, value }] }` | 反白对比度内标 + `0%/50%/100%` 基线 |
+| 10 | `heatmap` | 双维度联合矩阵与样本量 | `{ row, column, value, n? }` | 单元格同步显示数值与 `n=` 分母 |
+| 11 | `histogram` | 单变量偏态与众数区间 | 预分箱 `{ bin_label, count, highlight? }` 或原始 `{ label, value }` | `x_label`, `y_label`（大数据集优先预分箱） |
+| 12 | `ecdf` | 累积分布与 P50/P90 阈值 | 预计算 `{ x, cumulative_pct }` 或原始 `{ label, value }` | 自动标定 P50 与 P90 虚线交点 |
+| 13 | `box` | 组间分布五数与离群值 | `{ label, min, q1, median, q3, max, outliers?, highlight? }`（兼容 `{ low, mid, high }`） | 右侧直列中位数 |
+| 14 | `interval` | 点估计与置信/不确定性区间 | `{ label, low, mid, high, highlight? }` | `benchmark`（如 `0` 无差异线）、右侧精确区间列 |
+| 15 | `strip` | 小中样本个体离散 + 组中位 | `{ label, value, highlight? }` | 动态中文留白 + 组内深钢蓝中位竖线 |
+| 16 | `small-multiple-line` | 3 组以上多序列趋势对比 | `{ label, highlight?, points: [{ label, value }] }` | 真多面板网格 + 共享 Y 轴 + 浅灰同侪幽灵参照线 |
+| 17 | `bubble` | 三维表现（X × Y × 规模） | `{ label, x, y, size, highlight? }` | `x_label`, `y_label`, `size_label`, `x_format`/`y_format`/`size_format` |
+| 18 | `quadrant` | 二维战略矩阵与象限决策 | `{ label, x, y, size?, highlight? }` | `x_benchmark`, `y_benchmark`, `quadrant_labels: [右上, 左上, 左下, 右下]` |
+| 19 | `waterfall` | 利润/指标增减桥接拆解 | `{ label, value, kind: "start"\|"delta"\|"subtotal"\|"total" }` | 桥接虚线 + 正蓝负红炭灰总计 + 带符号直标 |
+| 20 | `funnel` | 严格顺序的多阶段转化漏斗 | `{ label, value, highlight? }` | 渐变衔接 + 占首阶段比例 + 右侧环节转化/最大流失标红 |
+| 21 | `combo-bar-line` | 规模（柱）与效率（线）双轴对照 | `{ label, bar, line, highlight? }` | `bar_label`, `line_label`, `bar_format`/`line_format`, `line_input_scale` |
+| 22 | `grouped-bar` | 多维多系列并列柱图对比 | `{ label, values: [{ series, value }] }` | `highlight_series`, `orientation: "vertical"\|"horizontal"`, `y_label` |
 
-## 读图指引
+## 读图指引（`reading_guide`）与单源约束
 
-图表不是独立装饰。读者只截取一张图时，也应知道从哪里看出标题结论。每张核心图在标题下提供三段极短提示：
-
-1. 先看哪里：指出高亮点、基准线、区间、异常点或关键分组；
-2. 比较什么：指出共同坐标、同一分母或同一时间窗口中的比较对象；
-3. 如何得出结论：说明长度、位置、斜率、密度或区间的视觉差异支持什么判断。
-
-例如：“先看 3 月高亮点 → 与前后月份在同一纵轴比较 → 只有 3 月抬升，说明均值对单点敏感。”不要写成图表教程，也不要用指引补充图中不存在的因果解释。
-
-## Chart spec 最小内容
-
-每张核心图包含：`view_id`、`type`、结论型 `title`、`reading_guide`、支持判断的具体 `result_refs`、指向 series result 的 `data_ref`、`unit/format`、`source`、`denominator`；按需增加 `benchmark`、`highlight`、`annotation`、`x_label`、`y_label` 和 `partial_periods`。
-
-`result_refs` 指向具体 scalar/series 结果；`data_ref` 必须指向一个 series result。每个点直接保存自己的数值字段，例如 bar 用 `value`，scatter 用 `x/y`，dumbbell 用 `start/end`。禁止给所有点重复填写同一个 `metric`。
-
-## 外部参考的角色
-
-- Financial Times Visual Vocabulary（https://github.com/Financial-Times/chart-doctor）：关系到图形的选择与编辑思维。
-- Observable Plot（https://github.com/observablehq/plot）/ Vega-Lite（https://github.com/vega/vega-lite）：分层 marks、scales、reference 和 annotation 的规格思想。
-- AntV Chart Visualization Skills（https://github.com/antvis/chart-visualization-skills）：扩充图表类型与检索路由。
-
-这些参考提供方法与图形语法，不替代 QuantiBox 的证据边界和离线渲染要求。
+- 每张图标题写业务判断，副标题写统计口径；`reading_guide` 用三段短句指路：`focus`（先看哪里）→ `comparison`（在共同尺度上比什么）→ `signal`（哪个图形信号支持结论），不写“由图可见”空话，也不引入图中看不见的因果解释。
+- `result_refs` 指向支撑该图判断的标量/序列结果 ID，`data_ref` 绑定唯一 `kind: "series"` 结果；序列点严禁附带标量 `metric` 覆盖字段。
+- `source` 与 `denominator` 使用面向决策者的可读口径描述（数据集 + 时间窗 + 样本口径），不暴露内部文件名或脚本路径。

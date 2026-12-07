@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-07 — v3.0.0（深模块 CLI、10→4 产物收敛、22 种出版级图表与双箱接力）
+
+- **唯一深模块 CLI（`scripts/quanti.mjs`）**：收口 `inspect` / `normalize` / `compute` / `check` / `render` / `visual-smoke` 六大子命令；彻底解除对冷门 `qsv` 的硬依赖，原生解析中文量级（`万`/`亿`/`千`/`w`/`k`）、货币、显式百分比尺度、日期/布尔与多工作表/多表头 `.xlsx`/`.xls` Excel。
+- **证据可用性熔断与可复现计算**：`inspect` 自动识别结果变量零变异、单分组无对照、跨表重复主键与时间窗异质性，命中 `fatal` 在 CP0 机械熔断并阻断未授权绕过；`normalize` 落实显式 `--dedup-policy`、逐文件 `provenance` 登记与 `--from-quali-analysis` 原生消费 `coded-corpus.jsonl`；`compute` 自动执行 Python/Node 统计脚本并将脚本/输入/结果哈希锁入 `computation_trace`。
+- **10→4 核心产物极简收敛**：退役 `relation-map.json`、`analytical-views.json` 与拆散的 findings/judgment 账本，收敛为 `source-index.json`、`dataset-manifest.json`、`analysis-results.json` 与统一 `report-spec.json`（配轻量 `plan.json` 保留 `planned_views[]` 闭环），100% 真实渲染五步决策链（业务解读、决策改变、反证、局限与四级 `action_status`）及定性原音证据卡。
+- **出版级 22 种内联 SVG 图表与完整 Markdown**：以 `FT / Economist Editorial Data-Viz` 五领词全面升级图表编译器，修复坡度图、轴刻度单位、动态中文留白折行与真多面板小多图，新增 `waterfall`、`funnel`、`combo-bar-line`、`grouped-bar` 四种商业高频图型；同步输出含完整 KPI 与图表数据表的 `analysis-report.md` 及带 `<meta name="artifact-version">` 的离线 `analysis-report.html`。
+- **全链交接与文档瘦身**：`check --stage final` 拦截 `summary` 来源、裸数字、因果越界与未复核分类，通过后自动登记 `verified_analysis` 交接下游；`SKILL.md` 收敛至 `OKR / Tools / Playbook`，新增 `GLOSSARY.md` 与 `references/stats-templates/`，回归测试统一收口至 `node evals/run.mjs`。
+
 ## 2026-09-26 — 0.5.0（报告装配交给公共件）
 
 - `scripts/render_report.mjs` 的装配段改为调用 `planners-report-kit`（报告内容可能很大，走临时文件而不是命令行参数）；**图表渲染仍留在本 Skill**（399 行内联 SVG 逻辑不该被抽走）。

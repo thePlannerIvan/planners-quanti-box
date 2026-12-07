@@ -1,0 +1,75 @@
+{
+  "schema_version": "1.0",
+  "context_id": "smoke-channel-decision",
+  "tier": "quick",
+  "decision_question": "当前渠道规模与异常敏感性是否足以支持渠道优劣排名？",
+  "decision_context": {
+    "decision_owner": "工程测试负责人",
+    "known": ["仅有四个月度渠道汇总记录，包含笔记数与月度互动量"],
+    "unknown": ["缺少单篇笔记级分布、曝光分母与投放投入明细"],
+    "hypothesis": "原假设是可直接使用渠道均值排名。",
+    "constraints": ["仅有四个月度汇总，无笔记级明细。"],
+    "success_criteria": ["识别当前数据是否足以排名。"]
+  },
+  "primary_method": "descriptive-comparative",
+  "secondary_methods": [],
+  "classification_enabled": false,
+  "viability": {
+    "status": "warning",
+    "fatal_override_approved": false,
+    "fork_scope": null,
+    "summary": "可描述规模和异常敏感性，不支持渠道效果排名。"
+  },
+  "dedup_policy": {
+    "entity_key": null,
+    "policy": "none"
+  },
+  "metric_contracts": [
+    {
+      "contract_id": "channel-volume",
+      "observation_unit": "渠道×月",
+      "definition": "按渠道求和笔记数",
+      "denominator": null,
+      "time_window": "fixture 四个月",
+      "allowed_uses": ["样本规模描述"],
+      "forbidden_uses": ["渠道效果排名", "因果解释"]
+    },
+    {
+      "contract_id": "channel-share",
+      "observation_unit": "渠道×月",
+      "definition": "渠道笔记数 / 全部渠道笔记数",
+      "denominator": "全部渠道笔记数",
+      "time_window": "fixture 四个月",
+      "allowed_uses": ["样本构成描述"],
+      "forbidden_uses": ["总体份额外推"]
+    },
+    {
+      "contract_id": "monthly-engagement",
+      "observation_unit": "渠道×月",
+      "definition": "月度互动量",
+      "denominator": null,
+      "time_window": "fixture 四个月",
+      "allowed_uses": ["异常敏感性描述"],
+      "forbidden_uses": ["效果排名", "原因归因"]
+    }
+  ],
+  "planned_views": [
+    {
+      "view_id": "channel-scale-view",
+      "relation": "渠道维度与四个月累计笔记规模的对比关系",
+      "status": "keep",
+      "omission_reason": null,
+      "preferred_chart": "bar",
+      "decision_question": "渠道规模如何不同？"
+    },
+    {
+      "view_id": "channel-sensitivity-view",
+      "relation": "B 渠道逐月互动波动与 3 月单点敏感性关系",
+      "status": "keep",
+      "omission_reason": null,
+      "preferred_chart": "line",
+      "decision_question": "B 渠道高值是否由单月驱动？"
+    }
+  ],
+  "confirmation_scope": "确认仅执行渠道规模描述与单月异常敏感性检查，不输出渠道效果优劣排名与因果归因。"
+}
