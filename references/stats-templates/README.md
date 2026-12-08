@@ -12,13 +12,13 @@
 | 漏斗阶段转化与同期群留存矩阵 | [`funnel_cohort.py`](funnel_cohort.py) | 同分母阶段转化/流失率序列与同期群留存率矩阵 |
 | 多元线性回归与共线性/杠杆诊断 | [`regression_diagnostics.py`](regression_diagnostics.py) | OLS 系数、$R^2$/调整 $R^2$、VIF、残差标准差与强关联非因果声明 |
 
-## 经主 CLI 调用示例
+## 经主 CLI 调用示例（`<Q>` 为本 Skill 根目录）
 
 ```bash
-node scripts/quanti.mjs compute \
-  --script references/stats-templates/grouped_comparison.py \
+node "<Q>/scripts/quanti.mjs" compute \
+  --script "<Q>/references/stats-templates/grouped_comparison.py" \
   --run-dir <run-dir> \
   -- --group brand --metric gmv
 ```
 
-复杂业务逻辑可将模板复制到 `<run-dir>/work/compute.py` 扩展修改后再经 `quanti.mjs compute --script work/compute.py --run-dir <run-dir>` 执行并绑定脚本哈希。
+复杂业务逻辑可将模板复制到 `<run-dir>/work/compute.py` 扩展修改后再经 `node "<Q>/scripts/quanti.mjs" compute --script work/compute.py --run-dir <run-dir>` 执行并绑定脚本哈希。
