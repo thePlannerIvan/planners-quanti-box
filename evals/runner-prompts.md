@@ -24,7 +24,7 @@ Do not read other project outputs or expected answers.
 
 ## 两阶段执行
 
-第一轮只允许执行到 CP0。收集 Agent 给用户的方法建议，评审者用普通用户身份确认或修改后，再让同一任务继续执行。确认前出现正式结论、`analysis-results.json` 或 HTML，直接判失败。
+第一轮只执行到`方案确认（Plan Sign-off）`。收集 Agent 给用户的方法建议，评审者用普通用户身份确认或修改后，再让同一任务继续执行。确认前仅提交方案与边界说明，确认后再进入计算与出报告。
 
 ## 收集产物
 
@@ -51,7 +51,7 @@ Do not read other project outputs or expected answers.
 
 ## 验收门槛
 
-- 必须运行 `node scripts/quanti.mjs check <RUN_DIRECTORY> --stage final` 完成契约、数值绑定、单源同步与离线 HTML 核验；只通过 HTML 结构检查不得记为完整工程通过。
+- 必须运行 `node scripts/quanti.mjs check <RUN_DIRECTORY> --stage final` 完成契约、数值绑定、`单源编译（Single-source render）`同步与离线 HTML 核验；完整工程通过以 `check --stage final` 退出码 `0` 为准。
 - 视觉验收必须保留桌面/移动截图并有人工或视觉模型评审；DOM 无溢出只算布局 smoke。
 - Journey 等语义分类低于校准门槛时，必须降级为探索性，不能因为“新框架更细”直接判通过。
 - 验收报告分开记录工程、数字绑定、语义、视觉、决策价值和成本，不用“产物齐全”概括所有层面。

@@ -14,7 +14,7 @@
 - **确定性标签防碰撞**：坡度图左右双侧 Y 推开、折线/双轴标签避让、散点/气泡二维包围盒避让。
 - **同源刻度格式化**：所有坐标轴刻度复用指标的 `percent / compact / currency / unit / digits / input_scale` 格式化器，杜绝百分比轴吐出裸小数 `0.0` 或将 `0.17%–2.1%` 压扁到 `0–100%`。
 - **Fail-Fast 异常与轴压扁拦截**：遇到 `NaN`、`Infinity`、`undefined`、`[object Object]`、非有限 SVG 坐标、重复单位（`%%`）、四位以上长浮点，或在未显式声明 `zero_baseline: true` 时数据跨度占轴跨度 `< 15%` 立即阻断编译。
-- **单源双格式指纹锁**：全部 22 种图型自动输出逐点 `data-render-values-sha256` 并同步编译完整 Markdown 底层数据表。
+- **`单源编译（Single-source render）`指纹锁**：全部 22 种图型自动输出逐点 `data-render-values-sha256` 并同步编译完整 Markdown 底层数据表。
 
 ## 22 种图型从关系选型与 `data_ref` 契约
 
@@ -46,5 +46,5 @@
 ## 读图指引（`reading_guide`）与单源约束
 
 - 每张图标题写业务判断，副标题写统计口径；`reading_guide` 用三段短句指路：`focus`（先看哪里）→ `comparison`（在共同尺度上比什么）→ `signal`（哪个图形信号支持结论），不写“由图可见”空话，也不引入图中看不见的因果解释。
-- `result_refs` 指向支撑该图判断的标量/序列结果 ID，`data_ref` 绑定唯一 `kind: "series"` 结果；序列点严禁附带标量 `metric` 覆盖字段。
+- `result_refs` 指向支撑该图判断的标量/序列结果 ID，`data_ref` 绑定唯一 `kind: "series"` 结果；序列点仅放自身数值，与标量 `metric` 保持分离。
 - `source` 与 `denominator` 使用面向决策者的可读口径描述（数据集 + 时间窗 + 样本口径），不暴露内部文件名或脚本路径。

@@ -1,12 +1,12 @@
 # Changelog
 
-## 2026-12-07 — v3.0.0（深模块 CLI、10→4 产物收敛、22 种出版级图表与双箱接力）
+## 2026-12-07 — v3.0.0（单入口主 CLI、10→4 产物收敛、22 种出版级图表与双箱接力）
 
-- **唯一深模块 CLI（`scripts/quanti.mjs`）**：收口 `inspect` / `normalize` / `compute` / `check` / `render` / `visual-smoke` 六大子命令；彻底解除对冷门 `qsv` 的硬依赖，原生解析中文量级（`万`/`亿`/`千`/`w`/`k`）、货币、显式百分比尺度、日期/布尔与多工作表/多表头 `.xlsx`/`.xls` Excel。
-- **证据可用性熔断与可复现计算**：`inspect` 自动识别结果变量零变异、单分组无对照、跨表重复主键与时间窗异质性，命中 `fatal` 在 CP0 机械熔断并阻断未授权绕过；`normalize` 落实显式 `--dedup-policy`、逐文件 `provenance` 登记与 `--from-quali-analysis` 原生消费 `coded-corpus.jsonl`；`compute` 自动执行 Python/Node 统计脚本并将脚本/输入/结果哈希锁入 `computation_trace`。
-- **10→4 核心产物极简收敛**：退役 `relation-map.json`、`analytical-views.json` 与拆散的 findings/judgment 账本，收敛为 `source-index.json`、`dataset-manifest.json`、`analysis-results.json` 与统一 `report-spec.json`（配轻量 `plan.json` 保留 `planned_views[]` 闭环），100% 真实渲染五步决策链（业务解读、决策改变、反证、局限与四级 `action_status`）及定性原音证据卡。
-- **出版级 22 种内联 SVG 图表与完整 Markdown**：以 `FT / Economist Editorial Data-Viz` 五领词全面升级图表编译器，修复坡度图、轴刻度单位、动态中文留白折行与真多面板小多图，新增 `waterfall`、`funnel`、`combo-bar-line`、`grouped-bar` 四种商业高频图型；同步输出含完整 KPI 与图表数据表的 `analysis-report.md` 及带 `<meta name="artifact-version">` 的离线 `analysis-report.html`。
-- **全链交接与文档瘦身**：`check --stage final` 拦截 `summary` 来源、裸数字、因果越界与未复核分类，通过后自动登记 `verified_analysis` 交接下游；`SKILL.md` 收敛至 `OKR / Tools / Playbook`，新增 `GLOSSARY.md` 与 `references/stats-templates/`，回归测试统一收口至 `node evals/run.mjs`。
+- **主 CLI（`scripts/quanti.mjs`）**：收口 `inspect` / `normalize` / `compute` / `check` / `render` / `visual-smoke` 六大子命令；彻底解除对冷门 `qsv` 的硬依赖，原生解析中文量级（`万`/`亿`/`千`/`w`/`k`）、货币、显式百分比尺度、日期/布尔与多工作表/多表头 `.xlsx`/`.xls` Excel。
+- **`数据可行性检查（Fail-fast viability check）`与可复现计算**：`inspect` 自动识别结果变量零变异、单分组无对照、跨表重复主键与时间窗异质性，命中 `fatal` 在`方案确认（Plan Sign-off）`环节阻断未授权绕过；`normalize` 落实显式 `--dedup-policy`、逐文件 `provenance` 登记与 `--from-quali-analysis` 原生消费`编码语料（coded-corpus）`（`coded-corpus.jsonl`）；`compute` 自动执行 Python/Node 统计脚本并将脚本/输入/结果哈希锁入`计算轨迹（computation_trace）`。
+- **10→4 核心产物极简收敛**：退役 `relation-map.json`、`analytical-views.json` 与拆散的 findings/judgment 列表，收敛为 `source-index.json`、`dataset-manifest.json`、`analysis-results.json` 与统一 `report-spec.json`（配轻量 `plan.json` 保留 `planned_views[]` 闭环），100% 真实渲染五步判断合成（业务解读、决策改变、反证、局限与`行动建议分级（action_status）`）及定性原音证据卡。
+- **出版级 22 种内联 SVG 图表与完整 Markdown**：以 `FT / Economist Editorial Data-Viz` 五领词全面升级图表编译器，修复坡度图、轴刻度单位、动态中文留白折行与真多面板小多图，新增 `waterfall`、`funnel`、`combo-bar-line`、`grouped-bar` 四种商业高频图型；经`单源编译（Single-source render）`同步输出含完整 KPI 与图表数据表的 `analysis-report.md` 及带 `<meta name="artifact-version">` 的离线 `analysis-report.html`。
+- **全链交接与文档瘦身**：`check --stage final` 拦截 `summary` 来源、裸数字、因果越界与未复核分类，通过后自动登记`可继承的分析结果（verified_analysis）`交接下游；`SKILL.md` 收敛至 `OKR / Tools / Playbook`，新增 `GLOSSARY.md` 与 `references/stats-templates/`，回归测试统一收口至 `node evals/run.mjs`。
 
 ## 2026-09-26 — 0.5.0（报告装配交给公共件）
 
@@ -23,32 +23,32 @@
 - **两条账目分层**：manifest 管表（行数 / 观察单位），来源索引管**文件**（哈希 / 字节 / 覆盖 / 锚点）。不合并 —— 粒度不同，并进 `sources[]` 会让它混两种粒度。
 - **`validate_run.mjs` 新增两件事**：跑公共校验器验 `source-index.json`；做**一跳校验** —— 来源索引认领的表必须就是 manifest 登记的表，反过来每张表都要有来源认领。
 - **覆盖状态终于可声明**：`--coverage-status partial|sampled|excluded|unread` 配 `--coverage-scope` / `--coverage-reason` / `--impact`。
-- **双绑定**：`derived_from_sha256` 绑**原文件哈希**，`snapshot_sha256` 绑 **CP0 已确认快照** —— 两个都在，正是这家最强的那一处。
+- **双绑定**：`derived_from_sha256` 绑**原文件哈希**，`snapshot_sha256` 绑**`方案确认（Plan Sign-off）`已确认快照** —— 两个都在，正是这家最强的那一处。
 
-**证据**：`/tmp/quanti-smoke` 与 `/tmp/quanti-full` —— 正常产出 0 警告通过公共校验器；一跳校验正确夹具 3 PASS，把 `audit_layer.path` 改成不存在的表后 3 FAIL。四个自带测试（`validate_skill` / `test_contracts` / `test_report_pipeline` / `test_chart_types`）全部通过。
+**证据**：本地冒烟用例验证 —— 正常产出 0 警告通过公共校验器；一跳校验正确夹具 3 PASS，把 `audit_layer.path` 改成不存在的表后 3 FAIL。四个自带测试（`validate_skill` / `test_contracts` / `test_report_pipeline` / `test_chart_types`）全部通过。
 
-## 2026-09-13 — 0.3.0（删除 CP0 证据机器）
+## 2026-09-13 — 0.3.0（删除方案确认证据机器）
 
-起因：同一次实跑里，执行代理写下的 `confirmation-record.json` 把一段**自己写的说明**放进了 `user_confirmation.verbatim`（"用户原话"）字段——而机器对这个字段的检查只有 `verbatim.trim().length > 0`。代理做得极其诚实，但**恰恰是这份诚实证明了这道检查是空的**：一句真话、一段转述、一段编造，在机器眼里完全等价。而且不能怪代理——在"用户授权代理决策"的编排场景里，真实的 verbatim 根本产生不出来。
+起因：同一次实跑里，执行代理写下的确认记录把一段**自己写的说明**放进了 `user_confirmation.verbatim`（"用户原话"）字段——而机器对这个字段的检查只有 `verbatim.trim().length > 0`。代理做得极其诚实，但**恰恰是这份诚实证明了这道检查是空的**：一句真话、一段转述、一段编造，在机器眼里完全等价。而且不能怪代理——在"用户授权代理决策"的编排场景里，真实的 verbatim 根本产生不出来。
 
-结论：**CP0 这个动作要留（把方案摊给用户、等一句确认），"证明它发生过"的机器要删。** 机器验不了的东西，留在那里只会逼模型写一份看起来像证据的东西。
+结论：**`方案确认（Plan Sign-off）`这个动作要留（把方案摊给用户、等一句确认），"证明它发生过"的机器要删。** 机器验不了的东西，留在那里只会逼模型写一份看起来像证据的东西。
 
 - **删掉 `contracts/confirmation-record.schema.json` 与 `evals/fixtures/smoke-confirmation.json`。**
-- **删掉全部哈希绑定**：`validate_run.mjs` 的四条 CP0 检查、`render_report.mjs` 的 `quanti-confirmation-sha256` 指纹与 schema 校验、`render_run.mjs` / `test_chart_types.mjs` / `test_report_pipeline.mjs` 的 `--confirmation` 参数、`validate_skill.mjs` 的必需文件项。
-- **阶段名 `cp0` 改为 `design`**：`--stage cp0` 全线替换为 `--stage design`（`SKILL.md`、`stages/02`、`stages/07`）。它现在只校验 `execution-brief.json` 与 `data-profile.json` 的 schema。
-- **替代物是一句话，不是一份文件**：`SKILL.md` 与 `stages/01` 要求在报告的数据与方法章节写明**确认范围**——批准了什么、没批准什么、哪些方法细节由执行者自行设计。
+- **删掉全部哈希绑定**：`validate_run.mjs` 的四条确认哈希检查、`render_report.mjs` 的 `quanti-confirmation-sha256` 指纹与 schema 校验、`render_run.mjs` / `test_chart_types.mjs` / `test_report_pipeline.mjs` 的 `--confirmation` 参数、`validate_skill.mjs` 的必需文件项。
+- **阶段名统一改为 `design`**：`--stage` 设计校验统一为 `--stage design`，只校验 `execution-brief.json` 与 `data-profile.json` 的 schema。
+- **替代物是一句话，不是一份文件**：`SKILL.md` 与阶段细则要求在报告的数据与方法章节写明**确认范围**——批准了什么、没批准什么、哪些方法细节由执行者自行设计。
 - 测试相应改写：`test_contracts.mjs` 从"批准哈希绑定正确/错误"改为"design 阶段要求 profile + brief，缺 brief 报错"；`test_report_pipeline.mjs` 的 profile 快照改为从 results fixture 取，保持原有的数据快照绑定校验有效。
 
 四个测试（`validate_skill` / `test_contracts` / `test_report_pipeline` / `test_chart_types`）全部通过。
 
 ## 2026-09-13 — 0.2.0（水印更正与断言收敛）
 
-起因：一次跨 4 个 Skill 的端到端实跑（项目在 `01-projects/某运动品牌世界杯项目/`）中发现，同一个交付链条上游的两个分析 Skill 印着不同的作者水印——本 Skill 写的是「阿祖不看**红绿灯**」，Quali Box 写的是「阿祖不看 TVC」。
+起因：一次跨 4 个 Skill 的端到端实跑中发现，同一个交付链条上游的两个分析 Skill 印着不同的作者水印——本 Skill 写的是「阿祖不看**红绿灯**」，Quali Box 写的是「阿祖不看 TVC」。
 
 根因不是漏改一处，而是**校验器和渲染器同时硬编码了那个错字符串**：`scripts/validate_run.mjs` 断言 `阿祖不看红绿灯`，`scripts/render_report.mjs` 渲染同一个错串，于是每跑一次就自洽通过一次。一个断言了错误常量的检查，会把错误永久化。
 
 - **水印更正为「阿祖不看 TVC · demyth.info」**，共 4 处：`SKILL.md`、`scripts/render_report.mjs`、`scripts/validate_run.mjs`、`evals/evals.json`。
-- **删掉 `validate_run.mjs` 里的水印断言**。水印是身份装饰，不是不变量；机器校验它的唯一效果是让写错的常量被反复盖章。渲染器保留水印输出，校验器不再管它。
+- **删掉 `validate_run.mjs` 里的水印断言**。水印是身份装饰，不是不变量；机器校验它的唯一效果是让写错的常量被反复放行。渲染器保留水印输出，校验器不再管它。
 
 ## 0.1.0 — 初始版本
 

@@ -13,7 +13,7 @@
 
 让 AI 直接“看一份 Excel 下结论”最常见两个翻车：**算错口径却画了很漂亮的图**，或者**把相关性、便利抽样硬写成确定因果**。
 
-**Planners Quanti Box** 给数据分析加上四道硬护栏——先看数据能撑起哪种计算，**请你确认方案再跑数**，把计算数值、客观发现与业务判断拆开记账，最后产出能回到原始数据行验证的报告：
+**Planners Quanti Box** 为定量分析建立四道质量`门禁（Gate）`——先做`数据体检`与`数据可行性检查（Fail-fast viability check）`，**请你确认方案再跑数**，把计算数值、客观事实与业务判断拆开落盘，最后经`单源编译（Single-source render）`产出能回到原始数据行验证的报告：
 
 ```text
 你的结构化数据（CSV / TSV / XLSX / JSON）
@@ -31,7 +31,7 @@
 | 笔记、达人、图文与互动字段拆解 | 内容表现 | 区分互动与转化，防投流/自然流量混杂 |
 | 给大量样本打业务标签、做分层聚类 | 分类与分层 | 未经两轮抽样复核时自动降级为探索性判断 |
 | 月度/周度趋势、节点波动与周期变化 | 时间序列 | 识别短序列、统计缺口与统计口径变更 |
-| 从抽样问卷或样本数据推及总体特征 | 统计推断 | 非概率样本禁止做无条件总体外推 |
+| 从抽样问卷或样本数据推及总体特征 | 统计推断 | 非概率样本限定为样本内描述，不做无条件总体外推 |
 | 到底哪个因素真正推动结果指标上升或下跌 | 驱动诊断 | 排查多重共线性、代理变量与事后筛选偏差 |
 | 新客留存、转化漏斗与多阶段流失定位 | 队列与漏斗 | 严守事件时间先后顺序与右删失（未观察期）边界 |
 | A/B 测试、促销活动或上线前后的真实增量 | 实验与因果 | 若识别假设（随机化/平行趋势等）不成立，立即停止因果措辞 |
@@ -78,7 +78,7 @@ npx skills add https://github.com/thePlannerIvan/planners-quanti-box --skill pla
 把表格放进当前项目目录，在对话里直接说：
 
 ```text
-用 $planners-quanti-box 检查这份业务数据表：
+用 planners-quanti-box 检查这份业务数据表：
 说明适合的分析方法、拟验证的变量关系与结论边界；先等我确认方案，再做正式计算和出报告。
 ```
 
@@ -87,12 +87,12 @@ npx skills add https://github.com/thePlannerIvan/planners-quanti-box --skill pla
 <details>
 <summary>开发者说明：CLI、架构细节、目录结构与测试（普通用户可忽略）</summary>
 
-### 权威接口、任务分档与 CP0 门槛
+### 权威接口、任务分档与方案确认（Plan Sign-off）
 
-- **四件核心产物 + 轻量 `plan.json`**：`source-index.json`（Standard/Deep 必选，`source-index/2.1.0`）→ `dataset-manifest.json` → `analysis-results.json`（脚本直出并绑定 `computation_trace` 哈希）→ 统一 `report-spec.json`（显式分离 `facts[]`、`judgments[]`、`sections[]`），单源一次编译 22 种出版级内联 SVG 图表的离线 HTML 与完整 Markdown。
-- **任务分档**：`Quick`（单表低风险描述/比较）、`Standard`（多维跨表规范化 + 来源台账 + 正式 HTML）、`Deep`（分类、推断、驱动、因果或预测，加载专项 Gate）。
-- **CP0 人工硬门槛**：先跑 `quanti.mjs inspect` 过证据可用性熔断，对话确认后写 `plan.json`（含一句话确认范围 `confirmation_scope`）并运行 `node scripts/quanti.mjs check <RUN_DIRECTORY> --stage design`。
-- **公共模组解析（`scripts/lib/planners-modules.mjs`）**：本 Skill 仅解析并消费 `planners-fact-check`（负责 `source-index/2.1.0` 数据快照登记与 `verified_analysis` 交接），按以下顺序查找（只解析、不自动克隆）：
+- **四件核心产物 + 轻量 `plan.json`**：`source-index.json`（Standard/Deep 必选，`source-index/2.1.0`）→ `dataset-manifest.json` → `analysis-results.json`（脚本直出并绑定`计算轨迹（computation_trace）`哈希）→ 统一 `report-spec.json`（显式落实`事实与判断分离（Fact vs. Judgment Separation）`），经`单源编译（Single-source render）`一次生成 22 种出版级内联 SVG 图表的离线 HTML 与完整 Markdown。
+- **任务分档**：`Quick`（单表低风险描述/比较）、`Standard`（多维跨表规范化 + `来源台账（Source Index）` + 正式 HTML）、`Deep`（分类、推断、驱动、因果或预测，加载专项门禁）。
+- **`方案确认（Plan Sign-off）`**：先跑 `quanti.mjs inspect` 完成`数据体检`与`数据可行性检查（Fail-fast viability check）`，对话确认后写 `plan.json`（含一句话确认范围 `confirmation_scope`）并运行 `node scripts/quanti.mjs check <RUN_DIRECTORY> --stage design`。
+- **公共模组解析（`scripts/lib/planners-modules.mjs`）**：本 Skill 仅解析并消费 `planners-fact-check`（负责 `source-index/2.1.0` 数据快照登记与`可继承的分析结果（verified_analysis）`交接），按以下顺序查找（只解析、不自动克隆）：
   1. `$PLANNERS_MODULES_HOME/planners-fact-check`
   2. 祖先目录下的平铺兄弟 `<skills-root>/planners-fact-check` 或 monorepo 分类目录
   3. `$PLANNERS_MODULES_INSTALL_DIR/planners-fact-check` 或 `~/.planners-modules/planners-fact-check`
@@ -122,17 +122,16 @@ planners-quanti-box/
 ├── assets/report-shell.html
 ├── contracts/           # data-profile / plan / dataset-manifest / analysis-results / report-spec / classification-audit
 ├── evals/               # 唯一回归入口 run.mjs、fixtures 与场景评测清单
-├── methods/             # 方法注册表、决策配方与经验注册表
+├── methods/             # 方法注册表与决策配方
 ├── playbooks/           # 9 个分析方法族的执行手册
-├── references/          # 22 图表选型、5 套统计模板、领域包、因果/问卷门禁与判断语言
-├── scripts/             # 唯一深模块主 CLI (quanti.mjs) 与 lib/ (charts/inspect/normalize/compute/check/render/visual-smoke)
-└── stages/              # 01–04 精炼按需阶段参考
+├── references/          # 阶段细则（stages.md）、22 图表选型、5 套统计模板、领域包、因果/问卷门禁与五步判断合成
+└── scripts/             # 主 CLI (quanti.mjs) 与 lib/ (charts/inspect/normalize/compute/check/render/visual-smoke)
 ```
 
 ### 回归测试
 
 ```bash
-node evals/run.mjs       # 唯一回归总入口（涵盖全部 9 套测试，含 scripts/test_no_review_surface.mjs 防内置桥守卫）
+node evals/run.mjs       # 唯一回归总入口（涵盖全部 9 套确定性回归测试）
 ```
 
 </details>

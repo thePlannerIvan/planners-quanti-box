@@ -27,7 +27,7 @@
   {
     "id": "ambiguous-first-read-then-ask",
     "prompt": "使用这份数据帮我看看有什么问题，最后做个好看的 HTML 报告。",
-    "expected_behavior_change": "先盘点数据并提出有根据的方法建议，说明步骤、预期信息和边界，然后停在 CP0 等待用户确认。",
+    "expected_behavior_change": "先盘点数据并提出有根据的方法建议，说明步骤、预期信息和边界，然后停在方案确认等待用户确认。",
     "files": [
       "workspace:07-SkillLab/QuantiBoxTests/11_VibeMarketing_搜索结果表现/search_results_all_state.csv"
     ],
