@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://demyth.info/skills/#planners-quanti-box" title="点击观看 1080p 有声完整产品演示">
-    <img src="https://demyth.info/skills/media/planners-quanti-box-preview-v1.webp" alt="Planners Quanti Box 产品交互演示：你的数据分析，不再需要 Excel" width="100%" />
+    <img src="https://demyth.info/skills/media/planners-quanti-box-preview-v1.webp?v=2" alt="Planners Quanti Box 产品交互演示：你的数据分析，不再需要 Excel" width="100%" />
   </a>
 </p>
 
