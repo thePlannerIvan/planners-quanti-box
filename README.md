@@ -9,6 +9,16 @@
 
 ---
 
+<p align="center">
+  <a href="https://demyth.info/skills/#planners-quanti-box" title="点击观看 1080p 有声完整产品演示">
+    <img src="https://demyth.info/skills/media/planners-quanti-box-preview-v1.webp" alt="Planners Quanti Box 产品交互演示：你的数据分析，不再需要 Excel" width="100%" />
+  </a>
+</p>
+
+<p align="center">
+  <em>你的数据分析，不再需要 Excel：从原始数据表，直达出版级洞察图表 · <a href="https://demyth.info/skills/#planners-quanti-box">观看 1080p 有声完整演示 ↗</a></em>
+</p>
+
 ## 一句话看懂：它帮你做什么
 
 让 AI 直接“看一份 Excel 下结论”最常见两个翻车：**算错口径却画了很漂亮的图**，或者**把相关性、便利抽样硬写成确定因果**。
