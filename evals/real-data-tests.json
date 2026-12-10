@@ -3,7 +3,7 @@
     "id": "qt08-content-comparison-v3",
     "data": "workspace:07-SkillLab/QuantiBoxTests/10_学习硬件_竞品内容",
     "prompt": "使用 $planners-quanti-box 检查四组竞品内容数据。先推荐方法、关系、预期信息和边界并等我确认，再交付可追溯 HTML。",
-    "focus": ["CP0绑定精确brief", "搜索结果不外推总体", "多文件规范化包", "result-finding-judgment闭环", "不把互动解释为效果"]
+    "focus": ["方案确认绑定精确brief", "搜索结果不外推总体", "多文件规范化包", "result-finding-judgment闭环", "不把互动解释为效果"]
   },
   {
     "id": "qt10-keyword-supply-v3",

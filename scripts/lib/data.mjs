@@ -1,3 +1,9 @@
+/**
+ * ADR-0019 Sibling Sync Pair [delimited-parser]:
+ *   - 01-data-analysis/planners-quali-box/scripts/lib/ingest-core.mjs (parseDelimited)
+ *   - 01-data-analysis/planners-quanti-box/scripts/lib/data.mjs (parseDelimitedRaw / parseDelimited)
+ * Cross-repo parity test: _maintenance/test_shared_primitives_parity.mjs
+ */
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -120,10 +126,13 @@ export function parseNumericValue(raw) {
 
   // Handle leading sign before currency like "-¥1.2万" or "+$500"
   let explicitSign = 1;
+  let hasExplicitSign = false;
   if (s.startsWith('-')) {
     explicitSign = -1;
+    hasExplicitSign = true;
     s = s.slice(1).trim();
   } else if (s.startsWith('+')) {
+    hasExplicitSign = true;
     s = s.slice(1).trim();
   }
 
@@ -133,11 +142,11 @@ export function parseNumericValue(raw) {
     currency = normalizeCurrencyToken(preMatch[1] || preMatch[2]);
     s = s.slice(preMatch[0].length).trim();
   }
-  // Sign can also appear right after currency prefix: "¥-120"
-  if (s.startsWith('-')) {
-    explicitSign *= -1;
-    s = s.slice(1).trim();
-  } else if (s.startsWith('+')) {
+  // Sign can also appear right after currency prefix: "¥-120", but disallow duplicate signs like "-¥-100"
+  if (s.startsWith('-') || s.startsWith('+')) {
+    if (hasExplicitSign) return null;
+    explicitSign = s.startsWith('-') ? -1 : 1;
+    hasExplicitSign = true;
     s = s.slice(1).trim();
   }
 
@@ -184,15 +193,17 @@ export function parseNumericValue(raw) {
     return null;
   }
 
-  // Validate numeric body (allow standard comma-grouped digits or plain digits with optional decimal)
-  if (!/^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(s)) {
+  // Validate numeric body: standard comma-grouped digits, OR plain/leading-decimal with optional scientific notation
+  if (!/^(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)$/.test(s)) {
     return null;
   }
   const numStr = s.replace(/,/g, '');
   const baseNum = Number(numStr);
   if (!Number.isFinite(baseNum)) return null;
 
-  const sign = negativeFromParens ? -explicitSign : explicitSign;
+  // Accounting parentheses always denote negative: "(¥-100)" / "(-100)" is -100, NEVER double-negated +100
+  if (negativeFromParens && hasExplicitSign && explicitSign > 0) return null;
+  const sign = negativeFromParens ? -1 : explicitSign;
   const signedBase = baseNum === 0 ? 0 : sign * baseNum;
 
   if (isPercent) {
@@ -263,10 +274,10 @@ export function parseDateValue(raw, { allowExcelSerial = false } = {}) {
     return parseDateValue(Number(s), { allowExcelSerial: true });
   }
 
-  // ISO / slash / dot YYYY-M-D with optional time
-  let m = s.match(/^(\d{4})([-/\.])(\d{1,2})\2(\d{1,2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$/);
+  // ISO / slash / dot YYYY-M-D with optional time & optional timezone offset (Z / +HH:MM / +HHMM)
+  let m = s.match(/^(\d{4})([-/\.])(\d{1,2})\2(\d{1,2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.(\d+))?(Z|z|[+-]\d{2}:?\d{2})?)?$/);
   if (m) {
-    const [, yStr, sep, mStr, dStr, hh, mm, ss] = m;
+    const [, yStr, sep, mStr, dStr, hh, mm, ss, frac, tzRaw] = m;
     const y = Number(yStr);
     const mo = Number(mStr);
     const d = Number(dStr);
@@ -276,10 +287,35 @@ export function parseDateValue(raw, { allowExcelSerial = false } = {}) {
       const minNum = Number(mm);
       const secNum = Number(ss ?? 0);
       if (hNum > 23 || minNum > 59 || secNum > 59) return null;
-      const iso = `${y}-${pad2(mo)}-${pad2(d)}T${pad2(hNum)}:${pad2(minNum)}:${pad2(secNum)}`;
+      const msPart = frac ? Number(frac.slice(0, 3).padEnd(3, '0')) : 0;
+      const fracSuffix = frac ? `.${frac}` : '';
+
+      let offsetMinutes = null;
+      let normalizedTz = '';
+      if (tzRaw) {
+        if (tzRaw === 'Z' || tzRaw === 'z') {
+          offsetMinutes = 0;
+          normalizedTz = 'Z';
+        } else {
+          const tzm = tzRaw.match(/^([+-])(\d{2}):?(\d{2})$/);
+          if (!tzm) return null;
+          const tzH = Number(tzm[2]);
+          const tzM = Number(tzm[3]);
+          if (tzH > 23 || tzM > 59) return null;
+          offsetMinutes = (tzm[1] === '+' ? 1 : -1) * (tzH * 60 + tzM);
+          normalizedTz = `${tzm[1]}${pad2(tzH)}:${pad2(tzM)}`;
+        }
+      }
+
+      const localUtcMs = Date.UTC(y, mo - 1, d, hNum, minNum, secNum, msPart);
+      const timestampMs = offsetMinutes !== null ? localUtcMs - offsetMinutes * 60000 : localUtcMs;
+      const iso = `${y}-${pad2(mo)}-${pad2(d)}T${pad2(hNum)}:${pad2(minNum)}:${pad2(secNum)}${fracSuffix}${normalizedTz}`;
+      const utcDt = new Date(timestampMs);
+      const utcIso = `${utcDt.getUTCFullYear()}-${pad2(utcDt.getUTCMonth() + 1)}-${pad2(utcDt.getUTCDate())}T${pad2(utcDt.getUTCHours())}:${pad2(utcDt.getUTCMinutes())}:${pad2(utcDt.getUTCSeconds())}${fracSuffix}Z`;
       return {
         iso,
-        timestamp_ms: Date.UTC(y, mo - 1, d, hNum, minNum, secNum),
+        timestamp_ms: timestampMs,
+        ...(offsetMinutes !== null ? { timezone_offset_minutes: offsetMinutes, utc_iso: utcIso } : {}),
         granularity: 'datetime',
         source_format: sep === '-' ? 'iso_datetime' : 'delimited_datetime',
       };
@@ -340,18 +376,50 @@ export function parseDelimitedRaw(text, delimiter = ',') {
   let row = [];
   let cell = '';
   let quoted = false;
+  let atFieldStart = true;
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
     if (quoted) {
-      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i += 1; }
-      else if (ch === '"') quoted = false;
-      else cell += ch;
-    } else if (ch === '"') quoted = true;
-    else if (ch === delimiter) { row.push(cell); cell = ''; }
-    else if (ch === '\n') { row.push(cell.replace(/\r$/, '')); rows.push(row); row = []; cell = ''; }
-    else cell += ch;
+      if (ch === '"' && text[i + 1] === '"') {
+        cell += '"';
+        i += 1;
+      } else if (ch === '"') {
+        quoted = false;
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"' && atFieldStart) {
+      quoted = true;
+      atFieldStart = false;
+    } else if (ch === delimiter) {
+      row.push(cell);
+      cell = '';
+      atFieldStart = true;
+    } else if (ch === '\r') {
+      if (text[i + 1] === '\n') i += 1;
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+      atFieldStart = true;
+    } else if (ch === '\n') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+      atFieldStart = true;
+    } else {
+      cell += ch;
+      atFieldStart = false;
+    }
   }
-  if (cell.length || row.length) { row.push(cell.replace(/\r$/, '')); rows.push(row); }
+  if (quoted) {
+    throw new Error('Malformed delimited input: unclosed quoted field.');
+  }
+  if (cell.length || row.length) {
+    row.push(cell);
+    rows.push(row);
+  }
   while (rows.length && rows.at(-1).every((v) => v === '')) rows.pop();
   return rows;
 }
@@ -359,9 +427,17 @@ export function parseDelimitedRaw(text, delimiter = ',') {
 export function parseDelimited(text, delimiter = ',', options = {}) {
   const rawRows = parseDelimitedRaw(text, delimiter);
   if (!rawRows.length) return [];
-  const headerIdx = Number.isInteger(options.headerRow) ? options.headerRow : 0;
+  let headerRow = 1;
+  if (options.headerRow !== undefined && options.headerRow !== null && options.headerRow !== 'auto') {
+    const num = Number(options.headerRow);
+    if (!Number.isInteger(num) || num < 1) {
+      throw new Error(`Requested header_row ${options.headerRow} must be a 1-based integer >= 1 (top row is 1).`);
+    }
+    headerRow = num;
+  }
+  const headerIdx = headerRow - 1;
   if (headerIdx < 0 || headerIdx >= rawRows.length) {
-    throw new Error(`Requested header_row ${headerIdx} out of range for delimited file (${rawRows.length} rows).`);
+    throw new Error(`Requested 1-based header_row ${headerRow} out of range for delimited file (${rawRows.length} rows).`);
   }
   const headers = buildUniqueHeaders(rawRows[headerIdx]);
   return rawRows
@@ -379,15 +455,23 @@ function normalizeJson(value) {
 
 function loadExcelViaPython(input, options = {}) {
   const pythonBin = options.pythonBin || process.env.QUANTI_PYTHON || 'python3';
+  const headerSpec = options.headerRow === undefined || options.headerRow === null ? 'auto' : String(options.headerRow);
+  if (headerSpec !== 'auto') {
+    const parsedHr = Number(headerSpec);
+    if (!Number.isInteger(parsedHr) || parsedHr < 1) {
+      throw new Error(`Requested header_row ${options.headerRow} must be a 1-based integer >= 1 or "auto".`);
+    }
+  }
   const args = [
     READ_EXCEL_PY,
     input,
     '--sheet',
     String(options.sheet ?? 0),
     '--header-row',
-    options.headerRow === undefined || options.headerRow === null ? 'auto' : String(options.headerRow),
+    headerSpec,
   ];
   if (options.metaOnly) args.push('--meta-only');
+  if (options.inspectSheets) args.push('--inspect-sheets');
 
   const proc = spawnSync(pythonBin, args, { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });
   if (proc.error) {
@@ -429,12 +513,12 @@ export function loadTable(input, options = {}) {
   const text = fs.readFileSync(input, 'utf8').replace(/^\uFEFF/, '');
   let rows;
   let format = ext.slice(1) || 'txt';
-  let headerRow = 0;
+  let headerRow = null;
 
   if (ext === '.json') {
     rows = normalizeJson(JSON.parse(text));
   } else if (ext === '.jsonl' || ext === '.ndjson') {
-    rows = text.split(/\r?\n/).filter((l) => l.trim().length > 0).map((line, i) => {
+    rows = text.split(/\r\n|\r|\n/).filter((l) => l.trim().length > 0).map((line, i) => {
       const value = JSON.parse(line);
       if (!value || typeof value !== 'object' || Array.isArray(value)) {
         throw new Error(`JSONL line ${i + 1} is not an object.`);
@@ -443,10 +527,15 @@ export function loadTable(input, options = {}) {
     });
   } else if (ext === '.tsv' || ext === '.csv' || ext === '.txt') {
     const delimiter = ext === '.tsv' || (ext === '.txt' && text.includes('\t')) ? '\t' : ',';
-    const explicitHeader = options.headerRow !== undefined && options.headerRow !== 'auto'
-      ? Number(options.headerRow)
-      : 0;
-    headerRow = Number.isInteger(explicitHeader) ? explicitHeader : 0;
+    if (options.headerRow !== undefined && options.headerRow !== null && options.headerRow !== 'auto') {
+      const explicitHeader = Number(options.headerRow);
+      if (!Number.isInteger(explicitHeader) || explicitHeader < 1) {
+        throw new Error(`Requested header_row ${options.headerRow} must be a 1-based integer >= 1 (top row is 1).`);
+      }
+      headerRow = explicitHeader;
+    } else {
+      headerRow = 1;
+    }
     rows = parseDelimited(text, delimiter, { headerRow });
     format = delimiter === '\t' ? 'tsv' : 'csv';
   } else {
@@ -463,7 +552,9 @@ export function loadTable(input, options = {}) {
     sheets: null,
     selected_sheet: null,
     header_row: headerRow,
-    header_detection_reason: headerRow === 0 ? 'row 0 header' : `explicit header_row=${headerRow}`,
+    header_detection_reason: headerRow === null
+      ? 'structured json/jsonl'
+      : (headerRow === 1 ? 'row 1 header' : `explicit header_row=${headerRow}`),
   };
 }
 

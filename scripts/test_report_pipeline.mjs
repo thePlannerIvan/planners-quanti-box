@@ -99,7 +99,7 @@ try {
   fs.copyFileSync(fx('smoke-analysis-results.json'), path.join(runDir, 'analysis-results.json'));
   fs.rmSync(path.join(runDir, 'classification-audit.json'), { force: true });
 
-  // normalize + source-index/2.1.0 + anti-laundering + non-full blind_spots + standard check + verified_analysis
+  // normalize + source-index/3.0.0 + anti-laundering + non-full blind_spots + standard check + verified_analysis
   const normDir = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-norm-test-'));
   try {
     const smokeCsv = fx('smoke-data.csv');
@@ -117,25 +117,25 @@ try {
     run('quanti.mjs', ['normalize', smokeCsv, '--output', path.join(normDir, 'missing-prov.jsonl')], 2);
     run('quanti.mjs', ['normalize', smokeCsv, '--output', path.join(normDir, 'bad-prov.jsonl'), '--provenance', 'derived'], 2);
 
-    // Full coverage with explicit --provenance primary produces valid 2.1.0
+    // Full coverage with explicit --provenance source produces valid 3.0.0
     const fullIdx = path.join(normDir, 'full-source-index.json');
     run('quanti.mjs', [
       'normalize', smokeCsv,
       '--output', path.join(normDir, 'full.jsonl'),
       '--manifest', path.join(normDir, 'full-manifest.json'),
       '--source-index', fullIdx,
-      '--provenance', 'primary',
+      '--provenance', 'source',
     ]);
     const fullDoc = JSON.parse(fs.readFileSync(fullIdx, 'utf8'));
-    if (fullDoc.contract_version !== 'source-index/2.1.0') throw new Error(`expected 2.1.0, got ${fullDoc.contract_version}`);
-    if (fullDoc.sources[0]?.provenance !== 'primary') throw new Error(`expected primary, got ${fullDoc.sources[0]?.provenance}`);
+    if (fullDoc.contract_version !== 'source-index/3.0.0') throw new Error(`expected 3.0.0, got ${fullDoc.contract_version}`);
+    if (fullDoc.sources[0]?.provenance !== 'source') throw new Error(`expected source, got ${fullDoc.sources[0]?.provenance}`);
     if (!/^[a-f0-9]{64}$/.test(fullDoc.index_sha256 || '')) throw new Error(`expected stamped index_sha256, got ${fullDoc.index_sha256}`);
     assertSourceIndexValid(fullIdx);
 
     // Partial + sampled coverage with separated --read-scope / --gap-scope pass Standard check + render + final handoff!
     for (const [status, prov, readScope, gapScope, reason, impact] of [
-      ['partial', 'secondary', '仅 1-2 月数据', '3-4 月原始数据未纳入', '按时间窗截断', '季度趋势与 3 月异常均不可外推'],
-      ['sampled', 'press', '每渠道抽样 2 月', '其余月份样本未抽中', '分层抽样控制样本量', '总体汇总口径可能存在抽样偏差'],
+      ['partial', 'source', '仅 1-2 月数据', '3-4 月原始数据未纳入', '按时间窗截断', '季度趋势与 3 月异常均不可外推'],
+      ['sampled', 'source', '每渠道抽样 2 月', '其余月份样本未抽中', '分层抽样控制样本量', '总体汇总口径可能存在抽样偏差'],
     ]) {
       const subDir = path.join(normDir, `run-${status}`);
       fs.mkdirSync(subDir, { recursive: true });

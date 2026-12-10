@@ -44,11 +44,11 @@ description: 定量决策分析工具箱，面向 CSV/Excel/JSON 与定性编码
    - **完成判据**：产出 `data-profile.json` 并明确 `viability.status`（命中 `fatal` 时附补数清单并停止进入计算）。
 2. **纯对话`方案确认（Plan Sign-off）`**：对照 [methods/decision-recipe-registry.md](methods/decision-recipe-registry.md) 与 [methods/method-registry.md](methods/method-registry.md) 单开主 Playbook，按 [references/stages.md](references/stages.md) 用自然语言展示数据能力、推荐方法、`候选视图（planned_views）`、口径与边界，**暂停等待用户明确批准**；批准后写轻量 `plan.json`（含一句话 `confirmation_scope`）。
    - **完成判据**：用户明确批准方案，且 `quanti.mjs check <dir> --stage design` 退出码为 `0`。
-3. **规范清洗与可复现计算**：Standard/Deep 先跑 `quanti.mjs normalize`（落实已确认 `dedup_policy` 与逐文件 `provenance`）；复用 `references/stats-templates/` 或项目脚本经 `quanti.mjs compute` 直出 `analysis-results.json`，再跑 `quanti.mjs compute --verify --run-dir <dir>` 校核输入与脚本哈希绑定；启用封闭文本分类时同步完成两轮`行级抽样复核（Row-Level Sampling Audit）`（未达门槛标为 `exploratory`）。
+3. **规范清洗与可复现计算**：Standard/Deep 先跑 `quanti.mjs normalize`（落实已确认 `dedup_policy` 如 `keep-first`/`group-entity` 与逐文件 `provenance`）；复用 `references/stats-templates/` 或项目脚本经 `quanti.mjs compute` 直出 `analysis-results.json`，再跑 `quanti.mjs compute --verify --run-dir <dir>` 校核输入与脚本哈希绑定；启用封闭文本分类时同步完成两轮`行级抽样复核（Row-Level Sampling Audit）`（未达门槛标为 `exploratory`）。
    - **完成判据**：`quanti.mjs compute --verify --run-dir <dir>` 退出码为 `0`（Standard/Deep 同步产出 `dataset-manifest.json` 与 `source-index.json`；启用文本分类时附 `classification-audit.json`）。
 4. **判断合成与单源报告设计**：按 [references/judgment-synthesis.md](references/judgment-synthesis.md) 与 [references/chart-selection.md](references/chart-selection.md) 落实五步判断合成与`行动建议分级（action_status）`，写出统一 `report-spec.json`（`{{metric:*}}` 绑定标量、`data_ref` 绑定图表序列并配三步读图指引）。
    - **完成判据**：`quanti.mjs check <dir> --stage preflight` 退出码为 `0`。
-5. **`单源编译（Single-source render）`、终检与`看图核对数据`**：依次运行 `quanti.mjs render <dir>` → `quanti.mjs check <dir> --stage final`（Quick 档需交接下游时加 `--register-handoff --provenance <level>`）→ `quanti.mjs visual-smoke <dir>`；对照截图完成一次`看图核对数据`（确认图形长度/斜率/尺度与标题和数据逐点一致），直接打开 `analysis-report.html` 交付。
+5. **`单源编译（Single-source render）`、终检与`看图核对数据`**：依次运行 `quanti.mjs render <dir>` → `quanti.mjs check <dir> --stage final`（Quick 档需交接下游时加 `--register-handoff`，默认以 `source` 补齐台账并签发 `verified_derived`）→ `quanti.mjs visual-smoke <dir>`；对照截图完成一次`看图核对数据`（确认图形长度/斜率/尺度与标题和数据逐点一致），直接打开 `analysis-report.html` 交付。
    - **完成判据**：`quanti.mjs check <dir> --stage final` 与 `visual-smoke` 退出码均为 `0`，且`看图核对数据`无视觉与数值偏差。
 
 ## 按需调用

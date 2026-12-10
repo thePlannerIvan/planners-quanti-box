@@ -86,7 +86,17 @@ function runOpenArtifactAndVerifyZeroMutation(htmlPath, cwd) {
   return receipt;
 }
 
+function qualiSupportsV3() {
+  if (!fs.existsSync(QUALI_CLI)) return false;
+  const res = runNode(QUALI_CLI, ['ingest', '--help']);
+  return res.status === 0 && /source-index\/3\.0\.0|unverified_summary/.test(res.stdout || '');
+}
+
 test('Quali report.html: open-artifact zero-mutation, deterministic artifact-version, and text-edit write-back to report-spec.json', (t) => {
+  if (!qualiSupportsV3()) {
+    t.skip('sibling planners-quali-box not yet on source-index/3.0.0 in this worktree');
+    return;
+  }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'open-art-quali-'));
   t.after(() => rmDir(tmp));
 
@@ -108,7 +118,7 @@ test('Quali report.html: open-artifact zero-mutation, deterministic artifact-ver
       dataset_id: 'open-q2',
       path: 'raw/open.csv',
       format: 'csv',
-      provenance: 'primary',
+      provenance: 'source',
       role: 'Q2 开放题一手原声',
       text_fields: ['body'],
       locator_fields: ['id'],
@@ -227,12 +237,12 @@ test('Quali report.html: open-artifact zero-mutation, deterministic artifact-ver
       recommendations: ['在自动续费前增加短信与站内双通道提醒。'],
       overall_confidence: '中',
       decision_boundary: '仅限本批先导开放题诊断，不可直接外推全量用户。',
-      confirmation_scope: '已在 CP0 确认采用通用归纳主题分析。',
+      confirmation_scope: '已在方案确认（Plan Sign-off）环节确认采用通用归纳主题分析。',
     },
     data_sources: [{
       source_id: 'open-q2',
       label: 'Q2 开放题一手原声',
-      provenance: 'primary',
+      provenance: 'source',
       coverage: 'full',
       record_count: 3,
       evidence_role: 'survey_open_ended',
@@ -334,7 +344,7 @@ test('Quanti analysis-report.html: open-artifact zero-mutation, deterministic ar
   assert.equal(runNode(QUANTI_CLI, ['inspect', csvPath, '--output', path.join(runDir, 'data-profile.json')], { cwd: tmp }).status, 0);
   assert.equal(runNode(QUANTI_CLI, [
     'normalize', csvPath,
-    '--provenance', 'primary',
+    '--provenance', 'source',
     '--output', path.join(runDir, 'normalized.jsonl'),
   ], { cwd: tmp }).status, 0);
 
@@ -358,7 +368,7 @@ test('Quanti analysis-report.html: open-artifact zero-mutation, deterministic ar
       forbidden_uses: ['因果归因'],
     }],
     planned_views: [{ view_id: 'rev-bar', relation: '渠道与收入规模关系', status: 'keep', omission_reason: null }],
-    confirmation_scope: '用户在 CP0 确认仅做渠道收入描述对比，不做利润推断。',
+    confirmation_scope: '用户在方案确认（Plan Sign-off）环节确认仅做渠道收入描述对比，不做利润推断。',
   }, null, 2));
 
   const calcScript = path.join(runDir, 'calc.mjs');
@@ -395,7 +405,7 @@ fs.writeFileSync(outPath, JSON.stringify({
     context_id: 'channel-rev',
     title: '渠道收入规模对比报告',
     tier: 'standard',
-    confirmation_scope: '用户在 CP0 确认仅做渠道收入描述对比，不做利润推断。',
+    confirmation_scope: '用户在方案确认（Plan Sign-off）环节确认仅做渠道收入描述对比，不做利润推断。',
     metrics: {
       rev_a: { result_id: 'rev_a', format: 'currency', digits: 0, unit: '元' },
       rev_b: { result_id: 'rev_b', format: 'currency', digits: 0, unit: '元' },
@@ -452,7 +462,7 @@ fs.writeFileSync(outPath, JSON.stringify({
         denominator: '全部有效渠道记录',
       }],
     }],
-    methodology: [{ title: '口径与范围', content: 'CP0 确认范围：仅执行渠道收入规模描述对比。' }],
+    methodology: [{ title: '口径与范围', content: '方案确认范围：仅执行渠道收入规模描述对比。' }],
   };
   fs.writeFileSync(specPath, JSON.stringify(spec, null, 2));
 

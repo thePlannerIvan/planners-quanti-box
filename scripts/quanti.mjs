@@ -4,7 +4,7 @@
  *
  * 子命令：
  *   inspect      数据强体检与证据可用性熔断（中文量级 / % 尺度分离 / 日期 / 布尔 / 多 Sheet Excel）
- *   normalize    显式类型与单位清洗、规范去重、多表连接检查与批量 source-index/2.1.0 登记
+ *   normalize    显式类型与单位清洗、规范去重、多表连接检查与批量 source-index/3.0.0 登记
  *   compute      执行或验真可复现统计脚本并锁死 computation_trace 哈希绑定
  *   check        运行统一硬门禁校验，并在 final 通过后自动生成与登记 verified_analysis 交接条目
  *   render       单源编译 HTML 与完整 Markdown 报告
@@ -27,7 +27,7 @@ export const ROOT_HELP = `用法：
 
 命令：
   inspect       数据强体检与证据可用性熔断（中文量级/百分比尺度/日期/布尔/多Sheet多表头 Excel → data-profile.json）
-  normalize     类型与单位清洗、规范去重（--dedup-policy）、多表连接检查与批量 source-index/2.1.0 登记
+  normalize     类型与单位清洗、规范去重（--dedup-policy）、多表连接检查与批量 source-index/3.0.0 登记
   compute       执行 Python/Node 分析脚本并自动锁死 computation_trace 哈希（支持 --verify 篡改/漂移检出）
   check         统一硬门禁（design/preflight/final）：可用性熔断、来源等级、裸数字、视图闭环、分类复核与 verified_analysis 登记
   render        单源编译离线 HTML 与完整 Markdown 报告（消费 plan.json + analysis-results.json + report-spec.json）

@@ -8,31 +8,13 @@ import argparse
 import json
 import math
 import os
+import sys
 
+_TPL_DIR = os.path.dirname(os.path.abspath(__file__))
+if _TPL_DIR not in sys.path:
+    sys.path.insert(0, _TPL_DIR)
 
-def load_table_rows(run_dir, table_id=None, include_duplicates=False):
-    manifest_path = os.path.join(run_dir, "dataset-manifest.json")
-    data_path = os.path.join(run_dir, "normalized-dataset.jsonl")
-    if os.path.isfile(manifest_path):
-        manifest = json.load(open(manifest_path, encoding="utf-8"))
-        tables = manifest.get("tables") or []
-        chosen = (
-            next((t for t in tables if t.get("table_id") == table_id), None)
-            if table_id
-            else (tables[0] if tables else None)
-        )
-        if chosen:
-            data_path = os.path.join(run_dir, chosen["path"])
-    rows = []
-    with open(data_path, encoding="utf-8") as fh:
-        for line in fh:
-            if not line.strip():
-                continue
-            row = json.loads(line)
-            if not include_duplicates and row.get("canonical_sample") is False:
-                continue
-            rows.append(row)
-    return rows
+from _common import is_constant_column, load_table_rows, r6  # noqa: E402
 
 
 def solve_linear_system(a_mat, b_vec):
@@ -80,15 +62,26 @@ def fit_ols(x_rows, y_vals):
 
 
 def compute_vif(raw_x_cols):
+    """Compute VIF per predictor; zero-variance constant columns receive None and are excluded
+    from the normal-equation design matrix for non-constant predictors so healthy columns do not explode."""
     k = len(raw_x_cols)
-    if k <= 1:
-        return [1.0] * k
+    if k == 0:
+        return []
+    const_mask = [is_constant_column(col) for col in raw_x_cols]
+    non_const_indices = [i for i in range(k) if not const_mask[i]]
     n = len(raw_x_cols[0])
     vifs = []
     for idx in range(k):
+        if const_mask[idx]:
+            vifs.append(None)
+            continue
+        other_indices = [c for c in non_const_indices if c != idx]
+        if not other_indices:
+            vifs.append(1.0)
+            continue
         y_j = raw_x_cols[idx]
         x_other = [
-            [1.0] + [raw_x_cols[c][r] for c in range(k) if c != idx]
+            [1.0] + [raw_x_cols[c][r] for c in other_indices]
             for r in range(n)
         ]
         try:
@@ -98,10 +91,6 @@ def compute_vif(raw_x_cols):
             vif = 999999.0
         vifs.append(vif)
     return vifs
-
-
-def r6(v):
-    return round(float(v), 6)
 
 
 def main():
@@ -135,20 +124,37 @@ def main():
             raw_cols[i].append(float(v))
 
     n = len(y_vals)
-    if n <= len(x_names) + 1:
+    const_mask = [is_constant_column(col) for col in raw_cols]
+    active_indices = [i for i in range(len(x_names)) if not const_mask[i]]
+    const_names = [x_names[i] for i in range(len(x_names)) if const_mask[i]]
+    if not active_indices:
+        raise SystemExit(f"All predictor columns have zero variance (constant): {', '.join(const_names)}")
+    if n <= len(active_indices) + 1:
         raise SystemExit(
-            f"Insufficient complete observations for OLS: n={n}, predictors={len(x_names)}"
+            f"Insufficient complete observations for OLS: n={n}, non-constant predictors={len(active_indices)}"
         )
 
-    beta, r2, adj_r2, rmse, _ = fit_ols(x_mat, y_vals)
+    active_x_mat = [
+        [1.0] + [raw_cols[i][r] for i in active_indices]
+        for r in range(n)
+    ]
+    beta, r2, adj_r2, rmse, _ = fit_ols(active_x_mat, y_vals)
     vifs = compute_vif(raw_cols)
-    max_vif = max(vifs) if vifs else 1.0
+    finite_vifs = [v for v in vifs if v is not None]
+    max_vif = max(finite_vifs) if finite_vifs else 1.0
 
+    beta_by_orig_idx = {orig_i: beta[pos + 1] for pos, orig_i in enumerate(active_indices)}
     coef_series = [{"label": "intercept", "value": r6(beta[0]), "vif": None}]
     for i, name in enumerate(x_names):
-        coef_series.append({"label": name, "value": r6(beta[i + 1]), "vif": r6(vifs[i])})
+        if const_mask[i]:
+            coef_series.append({"label": name, "value": 0.0, "vif": None, "is_constant": True})
+        else:
+            coef_series.append({"label": name, "value": r6(beta_by_orig_idx[i]), "vif": r6(vifs[i]), "is_constant": False})
 
     cid = args.contract_id
+    max_vif_entry = {"contract_id": cid, "kind": "scalar", "value": r6(max_vif)}
+    if const_names:
+        max_vif_entry["computation_trace"] = f"excluded zero-variance constant predictor(s) from VIF/OLS: {', '.join(const_names)}"
     out = {
         "schema_version": "3.1",
         "input": {"transformation_version": "template-regression-diagnostics-v1"},
@@ -162,7 +168,7 @@ def main():
             },
             "ols-adj-r2": {"contract_id": cid, "kind": "scalar", "value": r6(adj_r2)},
             "ols-rmse": {"contract_id": cid, "kind": "scalar", "value": r6(rmse)},
-            "ols-max-vif": {"contract_id": cid, "kind": "scalar", "value": r6(max_vif)},
+            "ols-max-vif": max_vif_entry,
             "ols-coefficients-series": {
                 "contract_id": cid,
                 "kind": "series",

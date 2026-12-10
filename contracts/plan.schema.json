@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Planners Quanti Box lightweight CP0 plan",
+  "title": "Planners Quanti Box lightweight Plan Sign-off plan",
   "type": "object",
   "required": [
     "schema_version",
@@ -106,7 +106,7 @@
       }
     },
     "confirmation_scope": { "type": ["string", "null"] },
-    "source_provenance": { "enum": ["primary", "secondary", "press"] }
+    "source_provenance": { "enum": ["source"] }
   },
   "additionalProperties": false
 }

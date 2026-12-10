@@ -14,7 +14,7 @@ const FX = (n) => path.join(ROOT, 'evals/fixtures', n);
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 
 const GUIDE = {
-  focus: '先看深钢蓝焦点标记与直接标注数值。',
+  focus: '先看深朱红与纯黑焦点标记及直接标注数值。',
   comparison: '在同一格式化坐标尺度上比较各项差异。',
   signal: '图形长度、位置或斜率直接对应标题判断。',
 };
@@ -117,15 +117,23 @@ test('Slice 1A: Editorial report shell obeys cross-media taste invariants, rende
     assert.ok(styleMatch, 'HTML must embed inline stylesheet');
     const css = styleMatch[1];
 
-    // Mandatory cross-media taste cleanup: ZERO border-left decorative accent strips, ZERO glowing cyan dot
+    // Mandatory cross-media taste cleanup: ZERO border-left decorative accent strips, ZERO glowing cyan dot, ZERO BI steel blue, ZERO white text halos
     assert.equal(/border-left\s*:/i.test(css), false, 'report shell CSS must not contain decorative border-left strips');
     assert.equal(/box-shadow\s*:\s*0\s+0\s+18px/i.test(css), false, 'report shell CSS must not contain glowing cyan dot shadow');
     assert.equal(/#19a9bb/i.test(css), false, 'report shell CSS must not use neon cyan #19a9bb');
+    assert.equal(/#1e5b88/i.test(css), false, 'report shell CSS must not use legacy BI steel blue #1E5B88');
+    assert.equal(/paint-order\s*:\s*stroke/i.test(css), false, 'report shell CSS must not apply white stroke halos on SVG chart text');
 
-    // Monochrome-plus-One deep steel blue focal accent (#1E5B88) & editorial paper surface (#F7F8F9)
-    assert.match(css, /#1e5b88/i, 'report shell must use restrained deep steel blue focal accent #1E5B88');
-    assert.match(css, /#f7f8f9/i, 'report shell must use calm editorial paper surface #F7F8F9');
-    assert.match(css, /#b84a39/i, 'report shell must define muted brick red #B84A39 for warning/negative semantics');
+    // Unified Swiss Editorial visual tokens (#FAFAF8 paper, #FFFFFF sharp plates, #F1F1EC/#E8E8E2 fainter hairlines, #111111 ink/axis, #B8321A deep vermilion)
+    assert.match(css, /--paper\s*:\s*#fafaf8/i, 'report shell must define Swiss Editorial --paper: #FAFAF8');
+    assert.match(css, /--surface\s*:\s*#ffffff/i, 'report shell must define Swiss Editorial --surface: #FFFFFF');
+    assert.match(css, /--surface-subtle\s*:\s*#f6f6f2/i, 'report shell must define Swiss Editorial --surface-subtle: #F6F6F2');
+    assert.match(css, /--ink\s*:\s*#111111/i, 'report shell must define Swiss Editorial --ink: #111111');
+    assert.match(css, /--grid-hairline\s*:\s*#f1f1ec/i, 'report shell must define fainter --grid-hairline: #F1F1EC');
+    assert.match(css, /--rule-subtle\s*:\s*#e8e8e2/i, 'report shell must define fainter --rule-subtle: #E8E8E2');
+    assert.match(css, /--axis-strong\s*:\s*#111111/i, 'report shell must define --axis-strong: #111111');
+    assert.match(css, /--accent\s*:\s*#b8321a/i, 'report shell must define deeper print vermilion --accent: #B8321A');
+    assert.match(css, /--radius-data\s*:\s*0px/i, 'report shell must enforce sharp --radius-data: 0px');
 
     // Tables: prose wraps cleanly, numeric cells right-aligned with tabular-nums
     assert.match(css, /white-space\s*:\s*normal/i, 'table prose cells must wrap gracefully');

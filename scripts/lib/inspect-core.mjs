@@ -27,7 +27,7 @@ export const INSPECT_HELP = `用法：
 选项：
   --output <path>             输出 data-profile.json 路径（必填）
   --sheet <name|index>        Excel 工作表名称或 0 基序号（默认 0）
-  --header-row <index|auto>   0 基表头行号或 auto 自动探测（默认 auto）
+  --header-row <row|auto>     1 基表头行号（>= 1，首行为 1）或 auto 自动探测（默认 auto）
   --outcome <col>             声明结果变量列，用于零变异可用性熔断检测（可重复）
   --group <col>               声明分组对比列，用于单分组无对照熔断检测（可重复）
   --entity-key <col>          声明实体主键，用于表内/跨表重复检测（多列可用逗号分隔）
@@ -417,7 +417,7 @@ export function evaluateViability(columns, fileEntries, { outcomes = [], groups 
         column: outcome,
         message: `声明的结果变量 "${outcome}" 在数据中不存在。`,
       });
-      dataNeeded.push(`补齐结果变量列 "${outcome}"，或在 CP0 重新确认实际指标列名。`);
+      dataNeeded.push(`补齐结果变量列 "${outcome}"，或在方案确认（Plan Sign-off）环节重新确认实际指标列名。`);
       continue;
     }
     if (col.non_null === 0) {
@@ -459,7 +459,7 @@ export function evaluateViability(columns, fileEntries, { outcomes = [], groups 
         column: group,
         message: `声明的分组对比列 "${group}" 在数据中不存在。`,
       });
-      dataNeeded.push(`补齐分组列 "${group}"，或在 CP0 重新确认分组维度。`);
+      dataNeeded.push(`补齐分组列 "${group}"，或在方案确认（Plan Sign-off）环节重新确认分组维度。`);
       continue;
     }
     if (col.non_null === 0) {
@@ -491,7 +491,7 @@ export function evaluateViability(columns, fileEntries, { outcomes = [], groups 
       code: 'all_numeric_zero_variance',
       severity: 'warning',
       column: null,
-      message: `全部 ${numericCols.length} 个数值列均呈零变异（${numericCols.map((c) => c.name).join(', ')}）；如用于核心效果/对比分析将在 CP0 触发可用性熔断。`,
+      message: `全部 ${numericCols.length} 个数值列均呈零变异（${numericCols.map((c) => c.name).join(', ')}）；如用于核心效果/对比分析将在数据可行性检查（Fail-fast viability check）触发可用性熔断。`,
     });
   }
 
@@ -503,7 +503,7 @@ export function evaluateViability(columns, fileEntries, { outcomes = [], groups 
         code: 'cross_file_duplicate_entity',
         severity: 'warning',
         column: dupCheck.entity_key,
-        message: `跨文件检测到 ${dupCheck.cross_file_duplicate_entity_count} 个重复实体主键（共 ${dupCheck.duplicate_row_count} 行重复），请在 CP0 锁定 --dedup-policy 与 --entity-key。`,
+        message: `跨文件检测到 ${dupCheck.cross_file_duplicate_entity_count} 个重复实体主键（共 ${dupCheck.duplicate_row_count} 行重复），请在方案确认（Plan Sign-off）环节锁定 --dedup-policy 与 --entity-key。`,
         evidence: {
           duplicate_entity_count: dupCheck.cross_file_duplicate_entity_count,
           duplicate_row_count: dupCheck.duplicate_row_count,
@@ -516,7 +516,7 @@ export function evaluateViability(columns, fileEntries, { outcomes = [], groups 
         code: 'intra_file_duplicate_entity',
         severity: 'warning',
         column: dupCheck.entity_key,
-        message: `表内检测到 ${dupCheck.any_duplicate_entity_count} 个重复实体主键（共 ${dupCheck.duplicate_row_count} 行重复），请在 CP0 确认去重口径。`,
+        message: `表内检测到 ${dupCheck.any_duplicate_entity_count} 个重复实体主键（共 ${dupCheck.duplicate_row_count} 行重复），请在方案确认（Plan Sign-off）环节确认去重口径。`,
         evidence: {
           duplicate_entity_count: dupCheck.any_duplicate_entity_count,
           duplicate_row_count: dupCheck.duplicate_row_count,
@@ -577,6 +577,7 @@ export function inspectInputs(inputPaths, options = {}) {
     const loaded = loadTable(abs, {
       sheet: sheetOpt,
       headerRow: headerRowOpt,
+      inspectSheets: true,
       pythonBin: options.pythonBin,
     });
     if (!loaded.rows.length) {
@@ -645,7 +646,7 @@ export function inspectInputs(inputPaths, options = {}) {
     viability,
     generated_at: new Date().toISOString(),
     notes: [
-      'Type inference and viability checks are deterministic and mechanical; business meaning is confirmed at CP0.',
+      'Type inference and viability checks are deterministic and mechanical; business meaning is confirmed at Plan Sign-off.',
       'Percent-tagged values and plain numeric values are never silently combined when mixed in one column.',
     ],
   };
@@ -671,8 +672,8 @@ export function runInspectCommand(argv) {
   const headerRowRaw = strFlag(parsed.flags, '--header-row');
   let headerRow = 'auto';
   if (headerRowRaw !== undefined && headerRowRaw !== 'auto') {
-    if (!/^\d+$/.test(headerRowRaw.trim())) {
-      cliFail(`--header-row 必须是 0 基非负整数或 auto，收到：${headerRowRaw}`);
+    if (!/^\d+$/.test(headerRowRaw.trim()) || Number.parseInt(headerRowRaw.trim(), 10) < 1) {
+      cliFail(`--header-row 必须是 >= 1 的 1 基整数（首行为 1）或 auto，收到：${headerRowRaw}`);
     }
     headerRow = Number.parseInt(headerRowRaw.trim(), 10);
   }

@@ -1,6 +1,6 @@
 # 可复用稳健统计模板（`references/stats-templates/`）
 
-本目录提供 5 套轻量、零重依赖的 Python 统计计算模板，均遵循 `analysis-results/3.1` 协议：直接读取运行目录下的规范化表（默认仅纳入 `canonical_sample != False` 的规范样本），输出结构化 `analysis-results.json`，经由主 CLI 封装执行并自动锁死 `computation_trace` 哈希。
+本目录提供 5 套轻量、零重依赖的 Python 统计计算模板及共享辅助模块 [`_common.py`](_common.py)（内建纯 Python 精确 Student-t 分布 CDF 与常量列检测，无 `scipy` 时仍与 `scipy.stats.t` 误差 `< 1e-10`），均遵循 `analysis-results/3.1` 协议：直接读取运行目录下的规范化表（默认仅纳入 `canonical_sample != False` 的规范样本），输出结构化 `analysis-results.json`，经由主 CLI 封装执行并自动锁死 `computation_trace` 哈希。
 
 ## 模板路由表
 

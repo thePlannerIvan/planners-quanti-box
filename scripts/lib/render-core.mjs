@@ -19,7 +19,7 @@ import {
   hydrateChart,
   renderChartSvg,
 } from './charts.mjs';
-import { assembleReport } from './report-assembly.mjs';
+import { CANONICAL_WATERMARK, assembleReport } from './report-assembly.mjs';
 import {
   formatQualiIdentityStatus,
   humanizeQualiEvidenceRole,
@@ -105,21 +105,22 @@ export function compileMetrics(spec, results) {
     if (format === 'percent' && !metric.input_scale) {
       throw new Error(`Percent metric ${id} must declare input_scale=fraction|percent.`);
     }
+    if (format === 'percent' && typeof value !== 'number') {
+      throw new Error(`Percent metric ${id} must resolve to a number.`);
+    }
     let display;
     let unit = metric.unit ?? '';
     if (metric.display != null) {
       display = metric.display;
-    } else if (format === 'percent') {
-      if (typeof value !== 'number') throw new Error(`Percent metric ${id} must resolve to a number.`);
-      display = formatNumber(metric.input_scale === 'fraction' ? value * 100 : value, digits);
-      unit = '%';
-    } else if (format === 'compact' && typeof value === 'number') {
-      display = formatNumber(value, digits, 'compact');
-    } else if (format === 'currency' && typeof value === 'number') {
-      display = formatNumber(value, digits);
-      unit ||= '元';
     } else if (typeof value === 'number') {
-      display = formatNumber(value, digits);
+      const formattedMetric = formatChartNumber(value, {
+        format,
+        unit,
+        digits,
+        input_scale: metric.input_scale,
+      });
+      display = formattedMetric.display;
+      unit = formattedMetric.unit;
     } else {
       display = String(value);
     }
@@ -473,7 +474,7 @@ export function renderHtmlContent(spec, metrics, results, plan = null, options =
 
   function renderChart(rawChart, index) {
     const chart = hydrateChart(rawChart, results);
-    const svg = renderChartSvg(chart, { resolveDatum, plainText });
+    const svg = renderChartSvg(chart, { resolveDatum, plainText, chartIndex: index });
     const heads = chartTableHeads(chart);
     const rows = chartTableRows(chart, resolveDatum);
     const tableHtml = renderHtmlTable(heads, rows, { resolveCells: false });
@@ -526,7 +527,7 @@ export function renderHtmlContent(spec, metrics, results, plan = null, options =
       })
       : '';
 
-    return `<section id="${esc(section.id)}" data-judgment-id="${esc(section.judgment_id)}" class="${section.appendix ? 'appendix' : ''}"><div class="section-number">${section.appendix ? 'APPENDIX' : String(index + 1).padStart(2, '0')}</div><h2>${htmlText(section.title)}</h2>${section.lede ? `<p class="lede">${htmlText(section.lede)}</p>` : ''}${judgmentBlock}<div class="finding-list">${factsHtml}</div>${sectionEvidenceHtml}${chartsHtml}${tableHtml}</section>`;
+    return `<section id="${esc(section.id)}" data-judgment-id="${esc(section.judgment_id)}" class="${section.appendix ? 'appendix' : ''}"><div class="section-number">${section.appendix ? '附录' : String(index + 1).padStart(2, '0')}</div><h2>${htmlText(section.title)}</h2>${section.lede ? `<p class="lede">${htmlText(section.lede)}</p>` : ''}${judgmentBlock}<div class="finding-list">${factsHtml}</div>${sectionEvidenceHtml}${chartsHtml}${tableHtml}</section>`;
   }).join('');
 
   const methodsHtml = methodology.map((m) => (
@@ -534,8 +535,74 @@ export function renderHtmlContent(spec, metrics, results, plan = null, options =
   )).join('');
 
   const actionBlock = `<div class="hero-action" data-action-status="${esc(hero.action_status)}"><span class="action-pill" data-action-status="${esc(hero.action_status)}">${esc(ACTION_LABELS[hero.action_status] ?? hero.action_status)}</span><span>${hero.action ? htmlText(hero.action) : htmlText(hero.answer)}</span></div>`;
+  const watermark = String(options?.watermark ?? CANONICAL_WATERMARK).trim();
 
-  return `<header class="topbar"><div class="brand"><span class="brand-mark" aria-hidden="true"></span>定量决策分析</div><nav>${sections.filter((s) => !s.appendix).map((s) => `<a href="#${esc(s.id)}">${esc(s.nav ?? s.title)}</a>`).join('')}</nav><div class="personal-watermark" aria-label="作者水印">{{WATERMARK}}</div></header><main><section class="hero" data-judgment-id="${esc(hero.judgment_id)}"><div class="meta">${meta}</div><p class="eyebrow">${esc(hero.eyebrow ?? 'DECISION REPORT')}</p><h1>${htmlText(hero.headline)}</h1><p class="answer">${htmlText(hero.answer)}</p><ul class="hero-evidence">${hero.evidence.map((v) => `<li>${htmlText(v)}</li>`).join('')}</ul>${actionBlock}<div class="conclusion-links">${conclusions}</div>${kpis ? `<div class="kpis">${kpis}</div>` : ''}${hero.limitation ? `<aside class="limitation"><b>重要边界</b>${htmlText(hero.limitation)}</aside>` : ''}</section>${sectionsHtml}<section id="method" class="method"><div class="section-number">METHOD</div><h2>数据、口径与复算</h2>${methodsHtml}</section>${spec.next_steps?.length ? `<section class="next"><div class="section-number">NEXT</div><h2>下一步</h2>${list(spec.next_steps, htmlText)}</section>` : ''}</main><footer>${htmlText(spec.footer ?? '本报告由已审核的判断与聚合结果生成。')}</footer>`;
+  return `<header class="topbar"><div class="brand"><span class="brand-mark" aria-hidden="true"></span>定量决策分析</div><nav>${sections.filter((s) => !s.appendix).map((s) => `<a href="#${esc(s.id)}">${esc(s.nav ?? s.title)}</a>`).join('')}</nav><div class="personal-watermark" aria-label="作者水印">${esc(watermark)}</div></header><main><section class="hero" data-judgment-id="${esc(hero.judgment_id)}"><div class="meta">${meta}</div><p class="eyebrow">${esc(hero.eyebrow ?? '定量决策分析')}</p><h1>${htmlText(hero.headline)}</h1><p class="answer">${htmlText(hero.answer)}</p><ul class="hero-evidence">${hero.evidence.map((v) => `<li>${htmlText(v)}</li>`).join('')}</ul>${actionBlock}<div class="conclusion-links">${conclusions}</div>${kpis ? `<div class="kpis">${kpis}</div>` : ''}${hero.limitation ? `<aside class="limitation"><b>重要边界</b>${htmlText(hero.limitation)}</aside>` : ''}</section>${sectionsHtml}<section id="method" class="method"><div class="section-number">方法与边界</div><h2>数据、口径与复算</h2>${methodsHtml}</section>${spec.next_steps?.length ? `<section class="next"><div class="section-number">后续行动</div><h2>下一步</h2>${list(spec.next_steps, htmlText)}</section>` : ''}</main><footer>${htmlText(spec.footer ?? '本报告由已审核的判断与聚合结果生成。')}</footer>`;
+}
+
+/**
+ * Deterministically compile BOTH HTML and Markdown artifacts in memory from raw source texts & parsed objects.
+ * Used identically by `render` and by `check --stage final` for byte-exact / SHA-256 verification.
+ */
+export function compileReportArtifacts({
+  specText,
+  resultsText,
+  planText,
+  spec,
+  results,
+  plan,
+  templateHtml,
+  qualiEvidence = null,
+  qualiCitedCount = 0,
+  watermark = CANONICAL_WATERMARK,
+}) {
+  const metrics = compileMetrics(spec, results);
+  const contentHtml = renderHtmlContent(spec, metrics, results, plan, { qualiEvidence, watermark });
+  const markdown = renderMarkdown(spec, metrics, results, plan, { qualiEvidence });
+
+  const citedEvPayload = qualiCitedCount > 0 && qualiEvidence instanceof Map
+    ? `\n${JSON.stringify([...qualiEvidence.entries()].sort((a, b) => a[0].localeCompare(b[0])))}`
+    : '';
+  const artifactVersion = `sha256:${sha256(`${specText}\n${resultsText}\n${planText}${citedEvPayload}`).slice(0, 16)}`;
+  const fingerprints = [
+    `<meta name="artifact-version" content="${artifactVersion}">`,
+    `<meta name="quanti-spec-sha256" content="${sha256(specText)}">`,
+    `<meta name="quanti-results-sha256" content="${sha256(resultsText)}">`,
+    `<meta name="quanti-plan-sha256" content="${sha256(planText)}">`,
+  ].join('');
+
+  const assembled = assembleReport({
+    frameHtml: templateHtml,
+    contentHtml,
+    placeholders: { REPORT_FINGERPRINTS: fingerprints, TITLE: esc(spec.title) },
+    watermark,
+    outPath: null,
+  });
+
+  if (!assembled.valid) {
+    return {
+      valid: false,
+      error: assembled.error,
+      externals: assembled.externals,
+      unresolved: assembled.unresolved,
+      html: assembled.html,
+      markdown,
+      metrics,
+      artifactVersion,
+    };
+  }
+
+  return {
+    valid: true,
+    html: assembled.html,
+    htmlSha256: sha256(assembled.html),
+    bytes: assembled.bytes,
+    watermark: assembled.watermark,
+    markdown,
+    markdownSha256: sha256(markdown),
+    metrics,
+    artifactVersion,
+  };
 }
 
 export function renderReportFromFiles({
@@ -578,64 +645,59 @@ export function renderReportFromFiles({
     const evErrs = [
       ...qualiEvRes.integrityErrors,
       ...(qualiEvRes.missing.length ? [`未知定性原音 evidence_id：${qualiEvRes.missing.join(', ')}`] : []),
-      ...(qualiEvRes.summaryViolations.length ? [`禁止引用 provenance="summary" 的定性原音证据：${qualiEvRes.summaryViolations.join('；')}`] : []),
+      ...(qualiEvRes.summaryViolations.length ? [`禁止引用 provenance="unverified_summary" 的定性原音证据：${qualiEvRes.summaryViolations.join('；')}`] : []),
     ];
     if (evErrs.length > 0) {
       throw new Error(`定性原音引用核验失败（未写盘）：${evErrs.join('；')}`);
     }
   }
 
-  const metrics = compileMetrics(spec, results);
-  const contentHtml = renderHtmlContent(spec, metrics, results, plan, { qualiEvidence: qualiEvRes.resolved });
-  const markdown = renderMarkdown(spec, metrics, results, plan, { qualiEvidence: qualiEvRes.resolved });
-
-  const citedEvPayload = qualiEvRes.citedCount > 0
-    ? `\n${JSON.stringify([...qualiEvRes.resolved.entries()].sort((a, b) => a[0].localeCompare(b[0])))}`
-    : '';
-  const artifactVersion = `sha256:${sha256(`${specText}\n${resultsText}\n${planText}${citedEvPayload}`).slice(0, 16)}`;
-  const fingerprints = [
-    `<meta name="artifact-version" content="${artifactVersion}">`,
-    `<meta name="quanti-spec-sha256" content="${sha256(specText)}">`,
-    `<meta name="quanti-results-sha256" content="${sha256(resultsText)}">`,
-    `<meta name="quanti-plan-sha256" content="${sha256(planText)}">`,
-  ].join('');
-
-  const absOut = path.resolve(outputPath);
-  const assembled = assembleReport({
-    frameHtml: fs.readFileSync(absTemplate, 'utf8'),
-    contentHtml,
-    placeholders: { REPORT_FINGERPRINTS: fingerprints, TITLE: esc(spec.title) },
-    outPath: absOut,
+  const compiled = compileReportArtifacts({
+    specText,
+    resultsText,
+    planText,
+    spec,
+    results,
+    plan,
+    templateHtml: fs.readFileSync(absTemplate, 'utf8'),
+    qualiEvidence: qualiEvRes.resolved,
+    qualiCitedCount: qualiEvRes.citedCount,
   });
 
-  if (!assembled.valid) {
+  if (!compiled.valid) {
     return {
       valid: false,
-      error: assembled.error,
-      externals: assembled.externals,
-      unresolved: assembled.unresolved,
+      error: compiled.error,
+      externals: compiled.externals,
+      unresolved: compiled.unresolved,
       written: false,
     };
   }
+
+  const absOut = path.resolve(outputPath);
+  fs.mkdirSync(path.dirname(absOut), { recursive: true });
+  fs.writeFileSync(absOut, compiled.html, 'utf8');
 
   let absMd = null;
   if (markdownPath) {
     absMd = path.resolve(markdownPath);
     fs.mkdirSync(path.dirname(absMd), { recursive: true });
-    fs.writeFileSync(absMd, markdown, 'utf8');
+    fs.writeFileSync(absMd, compiled.markdown, 'utf8');
   }
 
   return {
     valid: true,
-    out: assembled.out,
+    out: absOut,
     markdown: absMd,
-    bytes: assembled.bytes,
-    watermark: assembled.watermark,
-    artifact_version: artifactVersion,
+    bytes: compiled.bytes,
+    html_sha256: compiled.htmlSha256,
+    markdown_sha256: compiled.markdownSha256,
+    watermark: compiled.watermark,
+    artifact_version: compiled.artifactVersion,
     sections: spec.sections.length,
     judgments: spec.judgments.length,
     facts: spec.facts.length,
-    metrics: Object.keys(metrics).length,
+    metrics: Object.keys(compiled.metrics).length,
     primary_method: plan.primary_method,
   };
 }

@@ -6,58 +6,23 @@ import json
 import math
 import os
 import random
+import sys
 
+_TPL_DIR = os.path.dirname(os.path.abspath(__file__))
+if _TPL_DIR not in sys.path:
+    sys.path.insert(0, _TPL_DIR)
 
-def load_table_rows(run_dir, table_id=None, include_duplicates=False):
-    manifest_path = os.path.join(run_dir, "dataset-manifest.json")
-    data_path = os.path.join(run_dir, "normalized-dataset.jsonl")
-    if os.path.isfile(manifest_path):
-        manifest = json.load(open(manifest_path, encoding="utf-8"))
-        tables = manifest.get("tables") or []
-        chosen = (
-            next((t for t in tables if t.get("table_id") == table_id), None)
-            if table_id
-            else (tables[0] if tables else None)
-        )
-        if chosen:
-            data_path = os.path.join(run_dir, chosen["path"])
-    rows = []
-    with open(data_path, encoding="utf-8") as fh:
-        for line in fh:
-            if not line.strip():
-                continue
-            row = json.loads(line)
-            if not include_duplicates and row.get("canonical_sample") is False:
-                continue
-            rows.append(row)
-    return rows
-
-
-def quantile(sorted_vals, p):
-    idx = (len(sorted_vals) - 1) * p
-    lo, hi = math.floor(idx), math.ceil(idx)
-    if lo == hi:
-        return sorted_vals[lo]
-    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (idx - lo)
-
-
-def median(vals):
-    return quantile(sorted(vals), 0.5)
-
-
-def mean(vals):
-    return sum(vals) / len(vals)
-
-
-def sample_var(vals):
-    if len(vals) < 2:
-        return 0.0
-    m = mean(vals)
-    return sum((v - m) ** 2 for v in vals) / (len(vals) - 1)
-
-
-def normal_two_sided_p(z):
-    return math.erfc(abs(z) / math.sqrt(2.0))
+from _common import (  # noqa: E402
+    load_table_rows,
+    mean,
+    median,
+    normal_two_sided_p,
+    quantile,
+    r6,
+    sample_var,
+    student_t_two_sided_p,
+    welch_satterthwaite_df,
+)
 
 
 def welch_test(a, b):
@@ -67,12 +32,15 @@ def welch_test(a, b):
         res = sp_stats.ttest_ind(a, b, equal_var=False)
         return float(res.statistic), float(res.pvalue), "scipy.stats.ttest_ind"
     except Exception:
+        na, nb = len(a), len(b)
         va, vb = sample_var(a), sample_var(b)
-        se = math.sqrt(va / len(a) + vb / len(b))
-        if se == 0:
-            return 0.0, 1.0, "normal-approx-fallback"
+        se = math.sqrt(va / na + vb / nb)
+        if se == 0.0:
+            return 0.0, 1.0, "pure-python-student-t"
         t_stat = (mean(a) - mean(b)) / se
-        return t_stat, normal_two_sided_p(t_stat), "normal-approx-fallback"
+        df = welch_satterthwaite_df(va, na, vb, nb)
+        p_val = student_t_two_sided_p(t_stat, df)
+        return t_stat, p_val, "pure-python-student-t"
 
 
 def mann_whitney_test(a, b):
@@ -95,10 +63,6 @@ def mann_whitney_test(a, b):
         sigma = math.sqrt(na * nb * (na + nb + 1.0) / 12.0)
         z = (u - mu) / sigma if sigma > 0 else 0.0
         return u, normal_two_sided_p(z), "normal-approx-fallback"
-
-
-def r6(v):
-    return round(float(v), 6)
 
 
 def main():

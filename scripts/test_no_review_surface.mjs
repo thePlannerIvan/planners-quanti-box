@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * 防回退：本 Skill 的 CP0 人工方案确认永久留在对话里，不内置公共审阅桥、CP0 静态表单或自起审阅服务器。
+ * 防回退：本 Skill 的方案确认（Plan Sign-off）永久留在对话里，不内置公共审阅桥、静态确认表单或自起审阅服务器。
  *
  * 边界说明：
  * - 严禁内置审阅桥注入点（`{{REVIEW_BRIDGE}}`）、`ReviewBridge` 全局对象、内置 `review-bridge` 副本、
  *   `review-surface.json` 契约、`review-host.mjs` / `serve-review.mjs` / `review-inbox.mjs`、自起 HTTP 服务器、
- *   或已退役的 CP0 机器确认记录（`confirmation-record.schema.json` / CP0 表单）。
+ *   或已退役的机器确认记录（`confirmation-record.schema.json` / 静态确认表单）。
  * - 成品静态 HTML 的 `<meta name="artifact-version">` 与文档中关于「交付后可选通过外部 `open-artifact` 空间批注，
  *   收到修改意见后必须回写 `report-spec.json` 再重编译」的规程说明属合法交付后协作边界，不误报。
  *
@@ -28,8 +28,8 @@ const MARKERS = [
   [/\bwriteSurface\b/, '审阅面生命周期 API（writeSurface）'],
   [/(?:review-host|serve-review|review-inbox)\.mjs/, '内置审阅宿主脚本（review-host/serve-review/review-inbox）'],
   [/\bcreateServer\b|\.listen\s*\(/, '页面或脚本自起 HTTP 服务器'],
-  [/confirmation-record\.schema\.json|confirmation-record\.json/, '已退役的 CP0 机器确认记录文件'],
-  [/<form\b[^>]*cp0|cp0[-_]form/i, '内置 CP0 静态确认表单'],
+  [/confirmation-record\.schema\.json|confirmation-record\.json/, '已退役的机器确认记录文件'],
+  [/<form\b[^>]*cp[0]|cp[0][-_]form/i, '内置静态方案确认表单'],
 ];
 
 const ADVISORY = [
@@ -52,7 +52,7 @@ function scanFile(file) {
   if (rel === SELF) return;
   const base = path.basename(file);
   if (/^review-surface.*\.json$/.test(base) || /^review[-_]?(feedback|bridge)/i.test(base) || /^confirmation-record/i.test(base)) {
-    reds.push({ rel, why: '禁止的内置审阅或 CP0 确认记录文件', text: base });
+    reds.push({ rel, why: '禁止的内置审阅或机器确认记录文件', text: base });
     return;
   }
   if (!TEXT.has(path.extname(file).toLowerCase())) return;
@@ -91,12 +91,12 @@ if (notes.length) {
   for (const n of notes) console.log(`  ${n.rel}:${n.line}  [${n.why}]`);
 }
 if (reds.length) {
-  console.error('FAIL 检测到内置审阅桥、CP0 确认表单或自起服务器标志物：');
+  console.error('FAIL 检测到内置审阅桥、静态确认表单或自起服务器标志物：');
   for (const r of reds) {
     console.error(`  ${r.rel}${r.line ? `:${r.line}` : ''}  [${r.why}]`);
     if (r.text) console.error(`      ${r.text}`);
   }
-  console.error(`\n共 ${reds.length} 处。CP0 必须留在对话中，成品 HTML 仅保持静态单文件（允许交付后由外部 open-artifact 批注并回写 report-spec.json）。`);
+  console.error(`\n共 ${reds.length} 处。方案确认（Plan Sign-off）必须留在对话中，成品 HTML 仅保持静态单文件（允许交付后由外部 open-artifact 批注并回写 report-spec.json）。`);
   process.exit(1);
 }
-console.log(`PASS no embedded review bridge or CP0 form (scanned whole Skill tree; advisory ${notes.length})`);
+console.log(`PASS no embedded review bridge or static sign-off form (scanned whole Skill tree; advisory ${notes.length})`);

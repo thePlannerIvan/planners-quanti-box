@@ -7,16 +7,51 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { runQuantiCli } from './quanti.mjs';
+import { CliExit } from './lib/cli-args.mjs';
+import { invokeFactCheck } from './lib/fact-check-client.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const QUANTI_CLI = path.join(ROOT, 'scripts', 'quanti.mjs');
 
-function runQuanti(args, options = {}) {
+function runQuantiSubprocess(args, options = {}) {
   return spawnSync(process.execPath, [QUANTI_CLI, ...args], {
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
     ...options,
   });
+}
+
+async function runQuanti(args, options = {}) {
+  if (options.env && options.env !== process.env) {
+    return runQuantiSubprocess(args, options);
+  }
+  const prevCwd = process.cwd();
+  const targetCwd = options.cwd ? path.resolve(options.cwd) : null;
+  if (targetCwd && targetCwd !== prevCwd) process.chdir(targetCwd);
+  try {
+    const res = await runQuantiCli(args);
+    return {
+      status: res?.code ?? 0,
+      stdout: res?.stdout !== undefined && res?.stdout !== null && res.stdout !== '' ? `${res.stdout}\n` : '',
+      stderr: res?.stderr !== undefined && res?.stderr !== null && res.stderr !== '' ? `${res.stderr}\n` : '',
+    };
+  } catch (err) {
+    if (err instanceof CliExit) {
+      return {
+        status: err.code,
+        stdout: err.stdout !== null ? `${err.stdout}\n` : '',
+        stderr: err.stderr !== null ? `${err.stderr}\n` : '',
+      };
+    }
+    return {
+      status: 2,
+      stdout: '',
+      stderr: `${err?.message || String(err)}\n`,
+    };
+  } finally {
+    if (targetCwd && targetCwd !== prevCwd) process.chdir(prevCwd);
+  }
 }
 
 function sha256(text) {
@@ -120,7 +155,7 @@ function makePlan(overrides = {}) {
   };
 }
 
-test('Slice 1: obsolete scaffolding schemas and legacy scripts retired, check/render/visual-smoke --help exit 0, and Gate 1 blocks unapproved fatal viability bypass', () => {
+test('Slice 1: obsolete scaffolding schemas and legacy scripts retired, check/render/visual-smoke --help exit 0, and Gate 1 blocks unapproved fatal viability bypass', async () => {
   // 1. Obsolete schemas & legacy standalone scripts must be deleted; new plan.schema.json & visual-smoke-core.mjs & evals/build_chart_gallery.mjs must exist
   const contractsDir = path.join(ROOT, 'contracts');
   for (const retired of [
@@ -147,14 +182,18 @@ test('Slice 1: obsolete scaffolding schemas and legacy scripts retired, check/re
   assert.equal(fs.existsSync(path.join(ROOT, 'scripts', 'lib', 'visual-smoke-core.mjs')), true, 'scripts/lib/visual-smoke-core.mjs must exist');
   assert.equal(fs.existsSync(path.join(ROOT, 'evals', 'build_chart_gallery.mjs')), true, 'evals/build_chart_gallery.mjs must exist');
 
-  // 2. CLI --help exits 0 and rejects unknown flags with code 2
+  // 2. CLI --help exits 0 and rejects unknown flags with code 2 (keep real subprocess smoke check on --help & bogus flag)
+  const cliHelp = runQuantiSubprocess(['--help']);
+  assert.equal(cliHelp.status, 0, `--help subprocess failed: ${cliHelp.stderr}`);
+  assert.match(cliHelp.stdout, /用法|Usage/i);
+  assert.equal(runQuantiSubprocess(['check', '--bogus-flag-xyz', '.']).status, 2);
   for (const argv of [['--help'], ['inspect', '--help'], ['normalize', '--help'], ['compute', '--help'], ['check', '--help'], ['render', '--help'], ['visual-smoke', '--help']]) {
-    const res = runQuanti(argv);
+    const res = await runQuanti(argv);
     assert.equal(res.status, 0, `${argv.join(' ')} failed: ${res.stderr}`);
     assert.match(res.stdout, /用法|Usage/i);
   }
-  assert.equal(runQuanti(['check', '--bogus-flag-xyz', '.']).status, 2);
-  assert.equal(runQuanti(['render', '--bogus-flag-xyz', '.']).status, 2);
+  assert.equal((await runQuanti(['check', '--bogus-flag-xyz', '.'])).status, 2);
+  assert.equal((await runQuanti(['render', '--bogus-flag-xyz', '.'])).status, 2);
 
   // 3. Design stage & Gate 1 (fatal viability bypass blocking)
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-s1-'));
@@ -164,11 +203,11 @@ test('Slice 1: obsolete scaffolding schemas and legacy scripts retired, check/re
     fs.writeFileSync(path.join(runDir, 'data-profile.json'), JSON.stringify(makeProfile(), null, 2));
 
     // Missing plan.json rejected
-    assert.equal(runQuanti(['check', runDir, '--stage', 'design']).status, 1);
+    assert.equal((await runQuanti(['check', runDir, '--stage', 'design'])).status, 1);
 
     // Valid design stage passes
     fs.writeFileSync(path.join(runDir, 'plan.json'), JSON.stringify(makePlan(), null, 2));
-    const okRes = runQuanti(['check', runDir, '--stage', 'design']);
+    const okRes = await runQuanti(['check', runDir, '--stage', 'design']);
     assert.equal(okRes.status, 0, `valid design stage failed:\n${okRes.stdout}\n${okRes.stderr}`);
 
     // Fatal viability in plan.json without fatal_override_approved=true + fork_scope -> HARD FAIL
@@ -176,7 +215,7 @@ test('Slice 1: obsolete scaffolding schemas and legacy scripts retired, check/re
       viability: { status: 'fatal', fatal_override_approved: false, fork_scope: null },
     });
     fs.writeFileSync(path.join(runDir, 'plan.json'), JSON.stringify(fatalPlan, null, 2));
-    const fatalRes1 = runQuanti(['check', runDir, '--stage', 'design']);
+    const fatalRes1 = await runQuanti(['check', runDir, '--stage', 'design']);
     assert.equal(fatalRes1.status, 1);
     assert.match(fatalRes1.stdout + fatalRes1.stderr, /fatal/i);
 
@@ -185,7 +224,7 @@ test('Slice 1: obsolete scaffolding schemas and legacy scripts retired, check/re
       viability: { status: 'fatal', fatal_override_approved: true, fork_scope: '   ' },
     });
     fs.writeFileSync(path.join(runDir, 'plan.json'), JSON.stringify(fatalNoFork, null, 2));
-    assert.equal(runQuanti(['check', runDir, '--stage', 'design']).status, 1);
+    assert.equal((await runQuanti(['check', runDir, '--stage', 'design'])).status, 1);
 
     // Profile says fatal while plan tries to silently downgrade to ok -> HARD FAIL
     const fatalProfile = makeProfile({
@@ -200,7 +239,7 @@ test('Slice 1: obsolete scaffolding schemas and legacy scripts retired, check/re
     });
     fs.writeFileSync(path.join(runDir, 'data-profile.json'), JSON.stringify(fatalProfile, null, 2));
     fs.writeFileSync(path.join(runDir, 'plan.json'), JSON.stringify(makePlan(), null, 2));
-    const downgradeRes = runQuanti(['check', runDir, '--stage', 'design']);
+    const downgradeRes = await runQuanti(['check', runDir, '--stage', 'design']);
     assert.equal(downgradeRes.status, 1);
     assert.match(downgradeRes.stdout + downgradeRes.stderr, /fatal/i);
 
@@ -213,7 +252,7 @@ test('Slice 1: obsolete scaffolding schemas and legacy scripts retired, check/re
       },
     });
     fs.writeFileSync(path.join(runDir, 'plan.json'), JSON.stringify(approvedForkPlan, null, 2));
-    const forkOk = runQuanti(['check', runDir, '--stage', 'design']);
+    const forkOk = await runQuanti(['check', runDir, '--stage', 'design']);
     assert.equal(forkOk.status, 0, `approved fatal fork should pass:\n${forkOk.stdout}\n${forkOk.stderr}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -417,7 +456,7 @@ function makeReportSpec(overrides = {}) {
   };
 }
 
-function runComputeFixture(runDir, extraResults = {}) {
+async function runComputeFixture(runDir, extraResults = {}) {
   const workDir = path.join(runDir, 'work');
   fs.mkdirSync(workDir, { recursive: true });
   const scriptPath = path.join(workDir, 'fixture-compute.mjs');
@@ -456,7 +495,7 @@ function runComputeFixture(runDir, extraResults = {}) {
     `import fs from 'node:fs';\nfs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify(${JSON.stringify(payload)}, null, 2));\n`,
     'utf8',
   );
-  const comp = runQuanti(['compute', '--script', scriptPath, '--run-dir', runDir]);
+  const comp = await runQuanti(['compute', '--script', scriptPath, '--run-dir', runDir]);
   assert.equal(comp.status, 0, `runComputeFixture failed:\n${comp.stdout}\n${comp.stderr}`);
   return scriptPath;
 }
@@ -476,7 +515,7 @@ function setupQuickRun(runDir, { profileOverrides, planOverrides, specOverrides,
   return { profile, plan, results, spec };
 }
 
-test('Slice 2A: Gate 2 blocks provenance=summary active inputs and invalid source-index, while permitting excluded summary', () => {
+test('Slice 2A: Gate 2 blocks provenance=unverified_summary active inputs and invalid source-index, while permitting excluded unverified_summary', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-s2a-'));
   try {
     const csvPath = path.join(tmp, 'raw.csv');
@@ -484,71 +523,71 @@ test('Slice 2A: Gate 2 blocks provenance=summary active inputs and invalid sourc
     fs.writeFileSync(csvPath, 'note_id,channel,notes,engagement\nn1,A,95,720\nn2,B,18,1500\n', 'utf8');
     fs.writeFileSync(summaryCsv, 'note_id,channel,notes,engagement\ns1,A,999,9999\n', 'utf8');
 
-    // Case 1: Standard run with an active provenance=summary source -> MUST BE HARD-BLOCKED
+    // Case 1: Standard run with an active provenance=unverified_summary source -> MUST BE HARD-BLOCKED
     const badDir = path.join(tmp, 'bad-summary');
     fs.mkdirSync(badDir, { recursive: true });
-    assert.equal(runQuanti(['inspect', summaryCsv, '--output', path.join(badDir, 'data-profile.json')]).status, 0);
+    assert.equal((await runQuanti(['inspect', summaryCsv, '--output', path.join(badDir, 'data-profile.json')])).status, 0);
     const badProf = JSON.parse(fs.readFileSync(path.join(badDir, 'data-profile.json'), 'utf8'));
     assert.equal(
-      runQuanti([
+      (await runQuanti([
         'normalize', summaryCsv,
         '--output', path.join(badDir, 'normalized-dataset.jsonl'),
         '--manifest', path.join(badDir, 'dataset-manifest.json'),
         '--source-index', path.join(badDir, 'source-index.json'),
         '--source-snapshot', badProf.snapshot.sha256,
-        '--provenance', 'summary',
-      ]).status,
+        '--provenance', 'unverified_summary',
+      ])).status,
       0,
     );
     const stdPlan = makePlan({ tier: 'standard' });
     const stdPlanText = JSON.stringify(stdPlan, null, 2);
     fs.writeFileSync(path.join(badDir, 'plan.json'), stdPlanText);
-    runComputeFixture(badDir);
+    await runComputeFixture(badDir);
     fs.writeFileSync(path.join(badDir, 'report-spec.json'), JSON.stringify(makeReportSpec({ tier: 'standard' }), null, 2));
 
-    const sumFail = runQuanti(['check', badDir, '--stage', 'preflight', '--json']);
+    const sumFail = await runQuanti(['check', badDir, '--stage', 'preflight', '--json']);
     assert.equal(sumFail.status, 1);
     const sumReport = JSON.parse(sumFail.stdout);
     assert.ok(sumReport.errors.some((e) => e.code === 'summary_provenance_forbidden'), `expected summary_provenance_forbidden, got ${JSON.stringify(sumReport.errors)}`);
 
-    // Case 2: Standard run where primary source is active and summary source is coverage=excluded -> MUST PASS
+    // Case 2: Standard run where source input is active and unverified_summary source is coverage=excluded -> MUST PASS
     const goodDir = path.join(tmp, 'good-excl-summary');
     fs.mkdirSync(goodDir, { recursive: true });
-    assert.equal(runQuanti(['inspect', csvPath, '--output', path.join(goodDir, 'data-profile.json')]).status, 0);
+    assert.equal((await runQuanti(['inspect', csvPath, '--output', path.join(goodDir, 'data-profile.json')])).status, 0);
     const goodProf = JSON.parse(fs.readFileSync(path.join(goodDir, 'data-profile.json'), 'utf8'));
     const cfgPath = path.join(tmp, 'inputs.json');
     fs.writeFileSync(cfgPath, JSON.stringify([
-      { path: csvPath, source_id: 'src-raw', provenance: 'primary', coverage: 'full', role: '一手渠道汇总' },
-      { path: summaryCsv, source_id: 'src-sum-excl', provenance: 'summary', coverage: 'excluded', reason: '二次摘要不得进入分析', impact: '仅作检索线索，不影响计算' },
+      { path: csvPath, source_id: 'src-raw', provenance: 'source', coverage: 'full', role: '一手渠道汇总' },
+      { path: summaryCsv, source_id: 'src-sum-excl', provenance: 'unverified_summary', coverage: 'excluded', reason: '无原件摘要不得进入分析', impact: '仅作检索线索，不影响计算' },
     ]), 'utf8');
     assert.equal(
-      runQuanti([
+      (await runQuanti([
         'normalize', '--inputs-config', cfgPath,
         '--output', path.join(goodDir, 'normalized-dataset.jsonl'),
         '--manifest', path.join(goodDir, 'dataset-manifest.json'),
         '--source-index', path.join(goodDir, 'source-index.json'),
         '--source-snapshot', goodProf.snapshot.sha256,
-      ]).status,
+      ])).status,
       0,
     );
     fs.writeFileSync(path.join(goodDir, 'plan.json'), stdPlanText);
-    runComputeFixture(goodDir);
+    await runComputeFixture(goodDir);
     fs.writeFileSync(path.join(goodDir, 'report-spec.json'), JSON.stringify(makeReportSpec({ tier: 'standard' }), null, 2));
 
-    const okRes = runQuanti(['check', goodDir, '--stage', 'preflight']);
+    const okRes = await runQuanti(['check', goodDir, '--stage', 'preflight']);
     assert.equal(okRes.status, 0, `expected excluded-summary standard run to pass:\n${okRes.stdout}\n${okRes.stderr}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test('Slice 2B: Gates 3, 4, 5 block series metric overrides, contract-vs-result confusion, unbound raw prose numbers, and omitted keep views', () => {
+test('Slice 2B: Gates 3, 4, 5 block series metric overrides, contract-vs-result confusion, unbound raw prose numbers, and omitted keep views', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-s2b-'));
   try {
     // Baseline clean quick run must pass preflight
     const cleanDir = path.join(tmp, 'clean');
     setupQuickRun(cleanDir);
-    const baseOk = runQuanti(['check', cleanDir, '--stage', 'preflight']);
+    const baseOk = await runQuanti(['check', cleanDir, '--stage', 'preflight']);
     assert.equal(baseOk.status, 0, `baseline clean quick run failed:\n${baseOk.stdout}\n${baseOk.stderr}`);
 
     // Gate 3a: Series point scalar metric override (QT10 bug)
@@ -562,7 +601,7 @@ test('Slice 2B: Gates 3, 4, 5 block series metric overrides, contract-vs-result 
         },
       },
     });
-    const r3a = runQuanti(['check', seriesBugDir, '--stage', 'preflight', '--json']);
+    const r3a = await runQuanti(['check', seriesBugDir, '--stage', 'preflight', '--json']);
     assert.equal(r3a.status, 1);
     assert.ok(JSON.parse(r3a.stdout).errors.some((e) => e.code === 'series_scalar_metric_override'));
 
@@ -571,7 +610,7 @@ test('Slice 2B: Gates 3, 4, 5 block series metric overrides, contract-vs-result 
     const badSpec3b = makeReportSpec();
     badSpec3b.metrics['a-notes'] = { result_id: 'channel-volume', unit: '篇', digits: 0, format: 'number' };
     setupQuickRun(confuseDir, { specOverrides: badSpec3b });
-    const r3b = runQuanti(['check', confuseDir, '--stage', 'preflight', '--json']);
+    const r3b = await runQuanti(['check', confuseDir, '--stage', 'preflight', '--json']);
     assert.equal(r3b.status, 1);
     assert.ok(JSON.parse(r3b.stdout).errors.some((e) => e.code === 'metric_contract_result_confusion'));
 
@@ -591,7 +630,7 @@ test('Slice 2B: Gates 3, 4, 5 block series metric overrides, contract-vs-result 
       const s = makeReportSpec();
       mutate(s);
       setupQuickRun(d, { specOverrides: s });
-      const r = runQuanti(['check', d, '--stage', 'preflight', '--json']);
+      const r = await runQuanti(['check', d, '--stage', 'preflight', '--json']);
       assert.equal(r.status, 1, `expected unbound raw prose number in ${label} to fail`);
       const parsed = JSON.parse(r.stdout);
       assert.ok(
@@ -605,7 +644,7 @@ test('Slice 2B: Gates 3, 4, 5 block series metric overrides, contract-vs-result 
     const dateRangeSpec = makeReportSpec();
     dateRangeSpec.next_steps = ['补采 2026年6月9日至30日与 7月1日-15日 样本明细后复算。'];
     setupQuickRun(dateRangeDir, { specOverrides: dateRangeSpec });
-    const rDateOk = runQuanti(['check', dateRangeDir, '--stage', 'preflight']);
+    const rDateOk = await runQuanti(['check', dateRangeDir, '--stage', 'preflight']);
     assert.equal(rDateOk.status, 0, `expected Chinese date range in next_steps to pass:\n${rDateOk.stdout}\n${rDateOk.stderr}`);
 
     // Gate 5: planned_views[] closure
@@ -619,7 +658,7 @@ test('Slice 2B: Gates 3, 4, 5 block series metric overrides, contract-vs-result 
       omission_reason: null,
     });
     setupQuickRun(omitDir, { planOverrides: omitPlan });
-    const r5a = runQuanti(['check', omitDir, '--stage', 'preflight', '--json']);
+    const r5a = await runQuanti(['check', omitDir, '--stage', 'preflight', '--json']);
     assert.equal(r5a.status, 1);
     assert.ok(JSON.parse(r5a.stdout).errors.some((e) => e.code === 'planned_view_omitted'));
 
@@ -633,14 +672,14 @@ test('Slice 2B: Gates 3, 4, 5 block series metric overrides, contract-vs-result 
       omission_reason: '原始表缺少用户复访字段，已在确认后移出正文图表',
     });
     setupQuickRun(omitReasonDir, { planOverrides: omitOkPlan });
-    assert.equal(runQuanti(['check', omitReasonDir, '--stage', 'preflight']).status, 0);
+    assert.equal((await runQuanti(['check', omitReasonDir, '--stage', 'preflight'])).status, 0);
 
     // 5c. Chart binding a rejected view -> HARD FAIL
     const rejViewDir = path.join(tmp, 'rejected-view');
     const rejSpec = makeReportSpec();
     rejSpec.sections[0].charts[0].view_id = 'dropped-roi-view';
     setupQuickRun(rejViewDir, { specOverrides: rejSpec });
-    const r5c = runQuanti(['check', rejViewDir, '--stage', 'preflight', '--json']);
+    const r5c = await runQuanti(['check', rejViewDir, '--stage', 'preflight', '--json']);
     assert.equal(r5c.status, 1);
     assert.ok(JSON.parse(r5c.stdout).errors.some((e) => e.code === 'chart_view_not_retained'));
   } finally {
@@ -648,7 +687,7 @@ test('Slice 2B: Gates 3, 4, 5 block series metric overrides, contract-vs-result 
   }
 });
 
-test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification bypass, fabricated row_id, and unpassed audit without exploratory lock', () => {
+test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification bypass, fabricated row_id, and unpassed audit without exploratory lock', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-s2c-'));
   try {
     // 6a. Failed fact entering a judgment -> HARD FAIL
@@ -656,7 +695,7 @@ test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification 
     const sFail = makeReportSpec();
     sFail.facts[0].robustness_status = 'failed';
     setupQuickRun(failFactDir, { specOverrides: sFail });
-    const r6a = runQuanti(['check', failFactDir, '--stage', 'preflight', '--json']);
+    const r6a = await runQuanti(['check', failFactDir, '--stage', 'preflight', '--json']);
     assert.equal(r6a.status, 1);
     assert.ok(JSON.parse(r6a.stdout).errors.some((e) => e.code === 'failed_fact_in_judgment'));
 
@@ -665,7 +704,7 @@ test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification 
     setupQuickRun(zhClassDir, {
       planOverrides: { primary_method: '小红书内容文本分类', classification_enabled: false },
     });
-    const r6b = runQuanti(['check', zhClassDir, '--stage', 'preflight', '--json']);
+    const r6b = await runQuanti(['check', zhClassDir, '--stage', 'preflight', '--json']);
     assert.equal(r6b.status, 1);
     assert.ok(JSON.parse(r6b.stdout).errors.some((e) => e.code === 'classification_audit_missing'));
 
@@ -674,17 +713,17 @@ test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification 
     fs.writeFileSync(csvPath, 'note_id,brand,likes,title\nn1,A,95,跑鞋测评\nn2,B,18,开箱分享\nn3,A,120,场景种草\nn4,B,40,日常穿搭\n', 'utf8');
     const clsDir = path.join(tmp, 'cls-run');
     fs.mkdirSync(clsDir, { recursive: true });
-    assert.equal(runQuanti(['inspect', csvPath, '--output', path.join(clsDir, 'data-profile.json')]).status, 0);
+    assert.equal((await runQuanti(['inspect', csvPath, '--output', path.join(clsDir, 'data-profile.json')])).status, 0);
     const prof = JSON.parse(fs.readFileSync(path.join(clsDir, 'data-profile.json'), 'utf8'));
     assert.equal(
-      runQuanti([
+      (await runQuanti([
         'normalize', csvPath,
         '--output', path.join(clsDir, 'normalized-dataset.jsonl'),
         '--manifest', path.join(clsDir, 'dataset-manifest.json'),
         '--source-index', path.join(clsDir, 'source-index.json'),
         '--source-snapshot', prof.snapshot.sha256,
-        '--provenance', 'primary',
-      ]).status,
+        '--provenance', 'source',
+      ])).status,
       0,
     );
     const normRows = fs.readFileSync(path.join(clsDir, 'normalized-dataset.jsonl'), 'utf8')
@@ -694,11 +733,11 @@ test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification 
     const clsPlan = makePlan({ tier: 'deep', classification_enabled: true });
     const clsPlanText = JSON.stringify(clsPlan, null, 2);
     fs.writeFileSync(path.join(clsDir, 'plan.json'), clsPlanText);
-    runComputeFixture(clsDir);
+    await runComputeFixture(clsDir);
     fs.writeFileSync(path.join(clsDir, 'report-spec.json'), JSON.stringify(makeReportSpec({ tier: 'deep' }), null, 2));
 
     // Missing audit -> fail
-    assert.equal(runQuanti(['check', clsDir, '--stage', 'preflight']).status, 1);
+    assert.equal((await runQuanti(['check', clsDir, '--stage', 'preflight'])).status, 1);
 
     // Fabricated row_id not in normalized-dataset.jsonl -> HARD FAIL
     const fakeRowAudit = {
@@ -724,7 +763,7 @@ test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification 
       status: 'passed',
     };
     fs.writeFileSync(path.join(clsDir, 'classification-audit.json'), JSON.stringify(fakeRowAudit, null, 2));
-    const rFakeRow = runQuanti(['check', clsDir, '--stage', 'preflight', '--json']);
+    const rFakeRow = await runQuanti(['check', clsDir, '--stage', 'preflight', '--json']);
     assert.equal(rFakeRow.status, 1);
     assert.ok(JSON.parse(rFakeRow.stdout).errors.some((e) => e.code === 'classification_unknown_row_id'));
 
@@ -754,14 +793,14 @@ test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification 
       status: 'passed',
     };
     fs.writeFileSync(path.join(clsDir, 'classification-audit.json'), JSON.stringify(failThresholdAudit, null, 2));
-    const rOverclaim = runQuanti(['check', clsDir, '--stage', 'preflight', '--json']);
+    const rOverclaim = await runQuanti(['check', clsDir, '--stage', 'preflight', '--json']);
     assert.equal(rOverclaim.status, 1);
     assert.ok(JSON.parse(rOverclaim.stdout).errors.some((e) => e.code === 'classification_audit_status_overclaimed'));
 
     // Honest exploratory audit, but judgments NOT locked to exploratory -> HARD FAIL
     failThresholdAudit.status = 'exploratory';
     fs.writeFileSync(path.join(clsDir, 'classification-audit.json'), JSON.stringify(failThresholdAudit, null, 2));
-    const rNotLocked = runQuanti(['check', clsDir, '--stage', 'preflight', '--json']);
+    const rNotLocked = await runQuanti(['check', clsDir, '--stage', 'preflight', '--json']);
     assert.equal(rNotLocked.status, 1);
     assert.ok(JSON.parse(rNotLocked.stdout).errors.some((e) => e.code === 'classification_exploratory_lock'));
 
@@ -772,14 +811,14 @@ test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification 
       if (j.action_status === 'direct') j.action_status = 'test-first';
     }
     fs.writeFileSync(path.join(clsDir, 'report-spec.json'), JSON.stringify(expSpec, null, 2));
-    const rLockedOk = runQuanti(['check', clsDir, '--stage', 'preflight']);
+    const rLockedOk = await runQuanti(['check', clsDir, '--stage', 'preflight']);
     assert.equal(rLockedOk.status, 0, `exploratory locked classification run should pass:\n${rLockedOk.stdout}\n${rLockedOk.stderr}`);
 
     // Inconsistent agreed boolean (initial_label !== reviewed_label yet agreed: true) -> HARD FAIL
     const badAgreedAudit = JSON.parse(JSON.stringify(failThresholdAudit));
     badAgreedAudit.review_rounds[0].sampled_rows[0].agreed = true;
     fs.writeFileSync(path.join(clsDir, 'classification-audit.json'), JSON.stringify(badAgreedAudit, null, 2));
-    const rBadAgreed = runQuanti(['check', clsDir, '--stage', 'preflight', '--json']);
+    const rBadAgreed = await runQuanti(['check', clsDir, '--stage', 'preflight', '--json']);
     assert.equal(rBadAgreed.status, 1);
     assert.ok(JSON.parse(rBadAgreed.stdout).errors.some((e) => e.code === 'classification_row_consistency'));
 
@@ -804,7 +843,7 @@ test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification 
       status: 'passed',
     };
     fs.writeFileSync(path.join(clsDir, 'classification-audit.json'), JSON.stringify(failBaselineAudit, null, 2));
-    const rBaseFail = runQuanti(['check', clsDir, '--stage', 'preflight', '--json']);
+    const rBaseFail = await runQuanti(['check', clsDir, '--stage', 'preflight', '--json']);
     assert.equal(rBaseFail.status, 1);
     assert.ok(JSON.parse(rBaseFail.stdout).errors.some((e) => e.code === 'classification_audit_status_overclaimed'));
   } finally {
@@ -812,7 +851,7 @@ test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification 
   }
 });
 
-test('Slice 2D: Gates 7 & 8 verify computation_trace tampering/drift, confirmation_scope presence, and causal overclaim guard', () => {
+test('Slice 2D: Gates 7 & 8 verify computation_trace tampering/drift, confirmation_scope presence, and causal overclaim guard', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-s2d-'));
   try {
     // Gate 7: real compute -> check passes -> tamper results -> check fails -> restore & edit script -> check fails
@@ -820,17 +859,17 @@ test('Slice 2D: Gates 7 & 8 verify computation_trace tampering/drift, confirmati
     fs.writeFileSync(csvPath, 'channel,notes,engagement\nA,95,720\nB,18,1500\n', 'utf8');
     const runDir = path.join(tmp, 'comp-run');
     fs.mkdirSync(path.join(runDir, 'work'), { recursive: true });
-    assert.equal(runQuanti(['inspect', csvPath, '--output', path.join(runDir, 'data-profile.json')]).status, 0);
+    assert.equal((await runQuanti(['inspect', csvPath, '--output', path.join(runDir, 'data-profile.json')])).status, 0);
     const prof = JSON.parse(fs.readFileSync(path.join(runDir, 'data-profile.json'), 'utf8'));
     assert.equal(
-      runQuanti([
+      (await runQuanti([
         'normalize', csvPath,
         '--output', path.join(runDir, 'normalized-dataset.jsonl'),
         '--manifest', path.join(runDir, 'dataset-manifest.json'),
         '--source-index', path.join(runDir, 'source-index.json'),
         '--source-snapshot', prof.snapshot.sha256,
-        '--provenance', 'primary',
-      ]).status,
+        '--provenance', 'source',
+      ])).status,
       0,
     );
     const plan = makePlan({ tier: 'standard' });
@@ -855,10 +894,10 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
   }
 }, null, 2));
 `, 'utf8');
-    assert.equal(runQuanti(['compute', '--script', scriptPath, '--run-dir', runDir]).status, 0);
+    assert.equal((await runQuanti(['compute', '--script', scriptPath, '--run-dir', runDir])).status, 0);
     fs.writeFileSync(path.join(runDir, 'report-spec.json'), JSON.stringify(makeReportSpec({ tier: 'standard' }), null, 2));
 
-    const traceOk = runQuanti(['check', runDir, '--stage', 'preflight']);
+    const traceOk = await runQuanti(['check', runDir, '--stage', 'preflight']);
     assert.equal(traceOk.status, 0, `valid traced run failed:\n${traceOk.stdout}\n${traceOk.stderr}`);
 
     // Tamper analysis-results.json value
@@ -867,14 +906,14 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
     const tampered = JSON.parse(origResText);
     tampered.results['a-notes'].value = 888;
     fs.writeFileSync(resPath, JSON.stringify(tampered, null, 2));
-    const rTamper = runQuanti(['check', runDir, '--stage', 'preflight', '--json']);
+    const rTamper = await runQuanti(['check', runDir, '--stage', 'preflight', '--json']);
     assert.equal(rTamper.status, 1);
     assert.ok(JSON.parse(rTamper.stdout).errors.some((e) => e.code === 'computation_trace_invalid'));
 
     // Restore results; mutate script -> script drift caught!
     fs.writeFileSync(resPath, origResText);
     fs.appendFileSync(scriptPath, '\n// drifted after execution\n');
-    const rDrift = runQuanti(['check', runDir, '--stage', 'preflight', '--json']);
+    const rDrift = await runQuanti(['check', runDir, '--stage', 'preflight', '--json']);
     assert.equal(rDrift.status, 1);
     assert.ok(JSON.parse(rDrift.stdout).errors.some((e) => e.code === 'computation_trace_invalid'));
 
@@ -882,7 +921,7 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
     const noTraceDoc = JSON.parse(origResText);
     delete noTraceDoc.computation_trace;
     fs.writeFileSync(resPath, JSON.stringify(noTraceDoc, null, 2));
-    const rNoTraceStd = runQuanti(['check', runDir, '--stage', 'preflight', '--json']);
+    const rNoTraceStd = await runQuanti(['check', runDir, '--stage', 'preflight', '--json']);
     assert.equal(rNoTraceStd.status, 1, 'Standard tier without computation_trace MUST fail');
     assert.ok(
       JSON.parse(rNoTraceStd.stdout).errors.some((e) => e.code === 'computation_trace_required'),
@@ -891,17 +930,17 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
 
     const quickNoTraceDir = path.join(tmp, 'quick-no-trace');
     setupQuickRun(quickNoTraceDir);
-    const rNoTraceQuick = runQuanti(['check', quickNoTraceDir, '--stage', 'preflight', '--json']);
+    const rNoTraceQuick = await runQuanti(['check', quickNoTraceDir, '--stage', 'preflight', '--json']);
     assert.equal(rNoTraceQuick.status, 0, 'Quick tier without computation_trace should warn only and pass');
     assert.ok(JSON.parse(rNoTraceQuick.stdout).warnings.some((w) => /computation_trace/.test(w)));
 
-    // Gate 8a: Missing CP0 confirmation scope in plan, spec, and methodology -> HARD FAIL
+    // Gate 8a: Missing Plan Sign-off confirmation scope in plan, spec, and methodology -> HARD FAIL
     const noScopeDir = path.join(tmp, 'no-scope');
     setupQuickRun(noScopeDir, {
       planOverrides: { confirmation_scope: null },
       mutateSpec: (s) => { delete s.confirmation_scope; },
     });
-    const r8a = runQuanti(['check', noScopeDir, '--stage', 'preflight', '--json']);
+    const r8a = await runQuanti(['check', noScopeDir, '--stage', 'preflight', '--json']);
     assert.equal(r8a.status, 1);
     assert.ok(JSON.parse(r8a.stdout).errors.some((e) => e.code === 'confirmation_scope_missing'));
 
@@ -910,7 +949,7 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
     const causalSpec = makeReportSpec();
     causalSpec.judgments[0].interpretation = '高发帖频率直接导致了互动效率提升，证明了投放规模的因果效应。';
     setupQuickRun(causalDir, { specOverrides: causalSpec });
-    const r8b = runQuanti(['check', causalDir, '--stage', 'preflight', '--json']);
+    const r8b = await runQuanti(['check', causalDir, '--stage', 'preflight', '--json']);
     assert.equal(r8b.status, 1);
     assert.ok(JSON.parse(r8b.stdout).errors.some((e) => e.code === 'causal_overclaim'));
 
@@ -920,13 +959,13 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
       planOverrides: { causal_design: 'ab-test' },
       specOverrides: causalSpec,
     });
-    assert.equal(runQuanti(['check', rctDir, '--stage', 'preflight']).status, 0);
+    assert.equal((await runQuanti(['check', rctDir, '--stage', 'preflight'])).status, 0);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test('Slice 3: quanti.mjs render compiles synchronized HTML + full Markdown (KPIs, section tables, chart data tables, counterevidence, slope) & final check verifies fingerprints and bidirectional numbers', () => {
+test('Slice 3: quanti.mjs render compiles synchronized HTML + full Markdown (KPIs, section tables, chart data tables, counterevidence, slope) & final check verifies fingerprints and bidirectional numbers', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-s3-'));
   try {
     const runDir = path.join(tmp, 'render-run');
@@ -967,11 +1006,11 @@ test('Slice 3: quanti.mjs render compiles synchronized HTML + full Markdown (KPI
     });
 
     // Preflight must pass
-    const preRes = runQuanti(['check', runDir, '--stage', 'preflight']);
+    const preRes = await runQuanti(['check', runDir, '--stage', 'preflight']);
     assert.equal(preRes.status, 0, `preflight failed:\n${preRes.stdout}\n${preRes.stderr}`);
 
     // Render BOTH HTML and Markdown
-    const renRes = runQuanti(['render', runDir]);
+    const renRes = await runQuanti(['render', runDir]);
     assert.equal(renRes.status, 0, `render failed:\n${renRes.stdout}\n${renRes.stderr}`);
 
     const htmlPath = path.join(runDir, 'analysis-report.html');
@@ -992,7 +1031,7 @@ test('Slice 3: quanti.mjs render compiles synchronized HTML + full Markdown (KPI
       '仅反映样本内发帖量构成，不可外推全平台份额。', // limitation
       '若 3 月存在大型促销活动，剔除活动期后 B 渠道优势可能消失。', // counterevidence 2
       '补充单篇笔记级互动明细，并在包含与排除 3 月两种口径下复算 P50 与 IQR。', // action
-      '用户确认仅执行规模与异常敏感性描述，不输出渠道效果排名与因果归因。', // CP0 confirmation scope
+      '用户确认仅执行规模与异常敏感性描述，不输出渠道效果排名与因果归因。', // Plan Sign-off confirmation scope
       '95篇',
       '18篇',
       '15.9%',
@@ -1024,8 +1063,9 @@ test('Slice 3: quanti.mjs render compiles synchronized HTML + full Markdown (KPI
 
     assert.equal(html.includes('QUANTI BOX'), false, 'HTML masthead must NOT expose QUANTI BOX');
     assert.ok(html.includes('定量决策分析'), 'HTML masthead must use clean Chinese label 定量决策分析');
-    assert.equal(html.includes('CP0 方案确认范围'), false, 'HTML must NOT expose CP0 方案确认范围');
-    assert.equal(md.includes('CP0 方案确认范围'), false, 'Markdown must NOT expose CP0 方案确认范围');
+    const retiredSignoffLabel = `${'CP'}0 方案确认范围`;
+    assert.equal(html.includes(retiredSignoffLabel), false, 'HTML must NOT expose retired sign-off label');
+    assert.equal(md.includes(retiredSignoffLabel), false, 'Markdown must NOT expose retired sign-off label');
     assert.ok(html.includes('分析确认范围') && md.includes('分析确认范围'), 'HTML and Markdown must use 分析确认范围');
     assert.ok(html.includes('>事实</span>') && html.includes('>解读</span>'), 'HTML fact badges must humanize fact/interpretation');
     assert.ok(html.includes('>已稳健验证</span>') && html.includes('>条件成立</span>'), 'HTML robustness badges must humanize verified/conditional');
@@ -1034,12 +1074,12 @@ test('Slice 3: quanti.mjs render compiles synchronized HTML + full Markdown (KPI
     assert.equal(md.includes('（fact / verified）'), false, 'Markdown must NOT expose raw fact/verified tokens');
 
     // Final stage check passes!
-    const finalOk = runQuanti(['check', runDir, '--stage', 'final']);
+    const finalOk = await runQuanti(['check', runDir, '--stage', 'final']);
     assert.equal(finalOk.status, 0, `final check failed:\n${finalOk.stdout}\n${finalOk.stderr}`);
 
     // Bidirectional whole-number drift in rendered Markdown (e.g. hand-edited 95篇 -> 777篇) MUST be caught by final check!
     fs.writeFileSync(mdPath, md.replace('95篇', '777篇'), 'utf8');
-    const mdDrift = runQuanti(['check', runDir, '--stage', 'final', '--json']);
+    const mdDrift = await runQuanti(['check', runDir, '--stage', 'final', '--json']);
     assert.equal(mdDrift.status, 1);
     const mdDriftReport = JSON.parse(mdDrift.stdout);
     assert.ok(
@@ -1050,7 +1090,7 @@ test('Slice 3: quanti.mjs render compiles synchronized HTML + full Markdown (KPI
     // Restore MD; tamper HTML chart fingerprint -> caught by final check!
     fs.writeFileSync(mdPath, md, 'utf8');
     fs.writeFileSync(htmlPath, html.replace(/data-render-values-sha256="[a-f0-9]{64}"/, `data-render-values-sha256="${'0'.repeat(64)}"`), 'utf8');
-    const htmlDrift = runQuanti(['check', runDir, '--stage', 'final']);
+    const htmlDrift = await runQuanti(['check', runDir, '--stage', 'final']);
     assert.equal(htmlDrift.status, 1);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -1058,12 +1098,7 @@ test('Slice 3: quanti.mjs render compiles synchronized HTML + full Markdown (KPI
 });
 
 test('Slice 4: check --stage final auto-registers verified_analysis (preserving provenance ceiling & blind spots) and passes fact-check validate/import-analysis/surface, including Quick --register-handoff', async () => {
-  const { moduleScript } = await import('./lib/planners-modules.mjs');
-  const factCheckCli = moduleScript('planners-fact-check', 'scripts/fact-check.mjs');
-  const runFc = (args) => spawnSync(process.execPath, [factCheckCli, ...args], {
-    encoding: 'utf8',
-    maxBuffer: 16 * 1024 * 1024,
-  });
+  const runFc = (args) => invokeFactCheck(args);
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-s4-'));
   try {
@@ -1075,22 +1110,22 @@ test('Slice 4: check --stage final auto-registers verified_analysis (preserving 
 
     const runDir = path.join(tmp, 'std-run');
     fs.mkdirSync(path.join(runDir, 'work'), { recursive: true });
-    assert.equal(runQuanti(['inspect', csvPath, '--output', path.join(runDir, 'data-profile.json')]).status, 0);
+    assert.equal((await runQuanti(['inspect', csvPath, '--output', path.join(runDir, 'data-profile.json')])).status, 0);
     const prof = JSON.parse(fs.readFileSync(path.join(runDir, 'data-profile.json'), 'utf8'));
     assert.equal(
-      runQuanti([
+      (await runQuanti([
         'normalize', csvPath,
         '--output', path.join(runDir, 'normalized-dataset.jsonl'),
         '--manifest', path.join(runDir, 'dataset-manifest.json'),
         '--source-index', path.join(runDir, 'source-index.json'),
         '--source-snapshot', prof.snapshot.sha256,
-        '--provenance', 'secondary',
+        '--provenance', 'source',
         '--coverage', 'partial',
         '--read-scope', '2026年1–4月华东渠道汇总',
         '--gap-scope', '2026年5–12月与华南渠道缺失',
         '--reason', '数据导出时间窗截断',
         '--impact', '不可外推全年或全国渠道表现',
-      ]).status,
+      ])).status,
       0,
     );
 
@@ -1117,16 +1152,16 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
   }
 }, null, 2));
 `, 'utf8');
-    assert.equal(runQuanti(['compute', '--script', calcScript, '--run-dir', runDir]).status, 0);
+    assert.equal((await runQuanti(['compute', '--script', calcScript, '--run-dir', runDir])).status, 0);
     fs.writeFileSync(path.join(runDir, 'report-spec.json'), JSON.stringify(makeReportSpec({ tier: 'standard' }), null, 2));
-    assert.equal(runQuanti(['render', runDir]).status, 0);
+    assert.equal((await runQuanti(['render', runDir])).status, 0);
 
     // Run check --stage final -> must pass AND auto-write verified-analysis.json + register into source-index.json
-    const finalRes = runQuanti(['check', runDir, '--stage', 'final', '--json']);
+    const finalRes = await runQuanti(['check', runDir, '--stage', 'final', '--json']);
     assert.equal(finalRes.status, 0, `final check failed:\n${finalRes.stdout}\n${finalRes.stderr}`);
     const finalReport = JSON.parse(finalRes.stdout);
     assert.equal(finalReport.handoff?.registered, true, `expected handoff.registered=true, got ${JSON.stringify(finalReport.handoff)}`);
-    assert.equal(finalReport.handoff?.provenance, 'secondary');
+    assert.equal(finalReport.handoff?.provenance, 'verified_derived');
 
     const manifestFile = path.join(runDir, 'verified-analysis.json');
     assert.ok(fs.existsSync(manifestFile), 'verified-analysis.json must be written');
@@ -1141,25 +1176,25 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
     const siDoc = JSON.parse(fs.readFileSync(siPath, 'utf8'));
     const vaEntry = siDoc.sources.find((s) => s.audit_layer?.mode === 'verified_analysis');
     assert.ok(vaEntry, 'source-index.json must contain verified_analysis entry');
-    assert.equal(vaEntry.provenance, 'secondary', 'provenance must inherit secondary ceiling without laundering');
+    assert.equal(vaEntry.provenance, 'verified_derived', 'provenance must be verified_derived for verified_analysis');
 
     // Must pass planners-fact-check ledger validate --strict-files
-    const fcVal = runFc(['ledger', 'validate', siPath, '--strict-files']);
+    const fcVal = await runFc(['ledger', 'validate', siPath, '--strict-files']);
     assert.equal(fcVal.status, 0, `fact-check ledger validate failed:\n${fcVal.stdout}\n${fcVal.stderr}`);
 
     // Idempotency: re-running check --stage final must still pass cleanly
-    const finalRes2 = runQuanti(['check', runDir, '--stage', 'final']);
+    const finalRes2 = await runQuanti(['check', runDir, '--stage', 'final']);
     assert.equal(finalRes2.status, 0, `second check --stage final failed:\n${finalRes2.stdout}\n${finalRes2.stderr}`);
 
     // Downstream proposal imports analysis via fact-check.mjs ledger import-analysis
     const propDir = path.join(tmp, 'proposal');
     fs.mkdirSync(path.join(propDir, 'raw'), { recursive: true });
     const propIdx = path.join(propDir, 'source-index.json');
-    assert.equal(runFc(['ledger', 'init', propIdx, '--source-root', 'raw']).status, 0);
-    const impRes = runFc(['ledger', 'import-analysis', propIdx, '--from-analysis', runDir, '--stamp', '--strict-files']);
+    assert.equal((await runFc(['ledger', 'init', propIdx, '--source-root', 'raw'])).status, 0);
+    const impRes = await runFc(['ledger', 'import-analysis', propIdx, '--from-analysis', runDir, '--stamp', '--strict-files']);
     assert.equal(impRes.status, 0, `import-analysis failed:\n${impRes.stdout}\n${impRes.stderr}`);
     const propDoc = JSON.parse(fs.readFileSync(propIdx, 'utf8'));
-    assert.equal(propDoc.sources[0].provenance, 'secondary');
+    assert.equal(propDoc.sources[0].provenance, 'verified_derived');
     assert.ok(
       propDoc.blind_spots.some((b) => b.gap_scope === '2026年5–12月与华南渠道缺失'),
       `expected inherited blind spot in proposal source-index: ${JSON.stringify(propDoc.blind_spots)}`,
@@ -1168,7 +1203,7 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
     // Downstream fact-check surface recognizes computed stats (15.9%, 95, 1500) and catches drift (88.8%)!
     const deckPath = path.join(propDir, 'deck.md');
     fs.writeFileSync(deckPath, '# 渠道提案\n\nA 渠道 95 篇，B 渠道占比 15.9%，3 月峰值 1,500；虚构数字 88.8%。\n', 'utf8');
-    const surfRes = runFc(['surface', deckPath, '--source-index', propIdx]);
+    const surfRes = await runFc(['surface', deckPath, '--source-index', propIdx]);
     assert.equal(surfRes.status, 0, `surface failed: ${surfRes.stderr}`);
     const orphans = (JSON.parse(surfRes.stdout).unmatched_in_sources || []).map((u) => u.surface);
     assert.equal(orphans.includes('95'), false, `95 should match verified_analysis; orphans=${JSON.stringify(orphans)}`);
@@ -1179,7 +1214,7 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
     // 2. Quick tier with --register-handoff auto-creates minimal source-index.json + verified-analysis.json
     const quickDir = path.join(tmp, 'quick-handoff');
     fs.mkdirSync(quickDir, { recursive: true });
-    assert.equal(runQuanti(['inspect', csvPath, '--output', path.join(quickDir, 'data-profile.json')]).status, 0);
+    assert.equal((await runQuanti(['inspect', csvPath, '--output', path.join(quickDir, 'data-profile.json')])).status, 0);
     const qProf = JSON.parse(fs.readFileSync(path.join(quickDir, 'data-profile.json'), 'utf8'));
     const qPlan = makePlan({ tier: 'quick' });
     const qPlanText = JSON.stringify(qPlan, null, 2);
@@ -1189,17 +1224,17 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
       JSON.stringify(makeResults(sha256(qPlanText), qProf.snapshot.sha256, null), null, 2),
     );
     fs.writeFileSync(path.join(quickDir, 'report-spec.json'), JSON.stringify(makeReportSpec({ tier: 'quick' }), null, 2));
-    assert.equal(runQuanti(['render', quickDir]).status, 0);
+    assert.equal((await runQuanti(['render', quickDir])).status, 0);
     assert.equal(fs.existsSync(path.join(quickDir, 'source-index.json')), false);
 
-    const qFinal = runQuanti(['check', quickDir, '--stage', 'final', '--register-handoff', '--provenance', 'primary', '--json']);
+    const qFinal = await runQuanti(['check', quickDir, '--stage', 'final', '--register-handoff', '--provenance', 'source', '--json']);
     assert.equal(qFinal.status, 0, `quick --register-handoff failed:\n${qFinal.stdout}\n${qFinal.stderr}`);
     const qReport = JSON.parse(qFinal.stdout);
     assert.equal(qReport.handoff?.registered, true);
-    assert.equal(qReport.handoff?.provenance, 'primary');
+    assert.equal(qReport.handoff?.provenance, 'verified_derived');
     assert.ok(fs.existsSync(path.join(quickDir, 'source-index.json')), 'Quick --register-handoff must auto-create source-index.json');
     assert.ok(fs.existsSync(path.join(quickDir, 'verified-analysis.json')), 'Quick --register-handoff must create verified-analysis.json');
-    const qFcVal = runFc(['ledger', 'validate', path.join(quickDir, 'source-index.json'), '--strict-files']);
+    const qFcVal = await runFc(['ledger', 'validate', path.join(quickDir, 'source-index.json'), '--strict-files']);
     assert.equal(qFcVal.status, 0, `Quick auto-created source-index failed validate:\n${qFcVal.stdout}\n${qFcVal.stderr}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

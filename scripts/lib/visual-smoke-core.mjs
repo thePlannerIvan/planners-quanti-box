@@ -1,4 +1,9 @@
 /**
+ * ADR-0019 Sibling Sync Pair [visual-smoke]:
+ *   - 01-data-analysis/planners-quali-box/scripts/lib/visual-smoke-core.mjs
+ *   - 01-data-analysis/planners-quanti-box/scripts/lib/visual-smoke-core.mjs
+ * Cross-repo parity test: _maintenance/test_shared_primitives_parity.mjs
+ *
  * planners-quanti-box 无头 Chromium 多视口渲染自检深模块（desktop 1440px + 390px + print，可选逐图截图）。
  */
 import fs from 'node:fs';
@@ -108,22 +113,58 @@ export async function runVisualSmokeCommand(argv) {
         return { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) };
       };
       const text = body.innerText || '';
+      const isObliqueRotation = (el) => {
+        const tf = el.getAttribute('transform') || '';
+        const m = tf.match(/rotate\(\s*([-+]?\d*\.?\d+)/i);
+        if (!m) return false;
+        const deg = Math.abs(parseFloat(m[1])) % 90;
+        return deg > 1 && deg < 89;
+      };
       const charts = [...document.querySelectorAll('.chart-svg')].map((svg, i) => {
         const sr = svg.getBoundingClientRect();
         const card = svg.closest('.chart-card');
         const clippedTexts = [];
+        const overlappingTexts = [];
         if (checkClip && sr.width > 0 && sr.height > 0) {
+          const visibleTexts = [];
           for (const t of svg.querySelectorAll('text')) {
+            const content = (t.textContent || '').trim();
+            if (!content) continue;
+            const cs = getComputedStyle(t);
+            if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) continue;
             const tr = t.getBoundingClientRect();
-            if (tr.width === 0 || tr.height === 0) continue;
+            if (tr.width <= 0 || tr.height <= 0) continue;
+            const shortText = content.slice(0, 32);
+            visibleTexts.push({
+              text: shortText,
+              rect: tr,
+              oblique: isObliqueRotation(t),
+            });
             if (tr.left < sr.left - 4 || tr.right > sr.right + 4 || tr.top < sr.top - 4 || tr.bottom > sr.bottom + 4) {
               clippedTexts.push({
-                text: (t.textContent || '').trim().slice(0, 32),
+                text: shortText,
                 left_diff: Math.round(tr.left - sr.left),
                 right_diff: Math.round(tr.right - sr.right),
                 top_diff: Math.round(tr.top - sr.top),
                 bottom_diff: Math.round(tr.bottom - sr.bottom),
               });
+            }
+          }
+          for (let aIdx = 0; aIdx < visibleTexts.length; aIdx += 1) {
+            for (let bIdx = aIdx + 1; bIdx < visibleTexts.length; bIdx += 1) {
+              const ta = visibleTexts[aIdx];
+              const tb = visibleTexts[bIdx];
+              const overlapX = Math.min(ta.rect.right, tb.rect.right) - Math.max(ta.rect.left, tb.rect.left);
+              const overlapY = Math.min(ta.rect.bottom, tb.rect.bottom) - Math.max(ta.rect.top, tb.rect.top);
+              const minOverlap = ta.oblique && tb.oblique ? 10 : 2;
+              if (overlapX > minOverlap && overlapY > minOverlap) {
+                overlappingTexts.push({
+                  a: ta.text,
+                  b: tb.text,
+                  overlap_x: Math.round(overlapX),
+                  overlap_y: Math.round(overlapY),
+                });
+              }
             }
           }
         }
@@ -135,8 +176,24 @@ export async function runVisualSmokeCommand(argv) {
           height: Math.round(sr.height),
           marks: svg.querySelectorAll('rect,circle,polyline,line,path,polygon').length,
           clipped_texts: clippedTexts,
+          overlapping_texts: overlappingTexts,
         };
       });
+      const duplicateSvgIds = [];
+      if (checkClip) {
+        const idMap = new Map();
+        for (const el of document.querySelectorAll('svg [id], svg[id]')) {
+          const id = el.getAttribute('id');
+          if (!id) continue;
+          const entry = idMap.get(id) || { id, count: 0, tags: [] };
+          entry.count += 1;
+          entry.tags.push(el.tagName);
+          idMap.set(id, entry);
+        }
+        for (const entry of idMap.values()) {
+          if (entry.count > 1) duplicateSvgIds.push(entry);
+        }
+      }
       return {
         label: vpLabel,
         viewport: window.innerWidth,
@@ -148,8 +205,9 @@ export async function runVisualSmokeCommand(argv) {
         chart_cards: document.querySelectorAll('.chart-card').length,
         reading_guides: document.querySelectorAll('.chart-reading-guide').length,
         charts,
+        duplicate_svg_ids: duplicateSvgIds,
         unresolved: /\{\{|NaN|Infinity|undefined|\[object Object\]/.test(text),
-        long_float: /\d+\.\d{4,}/.test(text),
+        long_float: [...text.matchAll(/\d+\.\d{5,}/g)].some((m) => !/(?:^|[\s(（\[,;，；:：])(?:[pPqQ]|R²|R\^2|r²|r\^2|α|alpha|FDR)\s*(?:<=|>=|[=<>≤≥])\s*$/.test(text.slice(0, m.index))),
       };
     }, { label, checkClip: checkSvgClip });
 
@@ -215,6 +273,12 @@ export async function runVisualSmokeCommand(argv) {
       if (c.clipped_texts?.length) {
         failures.push(`${r.label} chart ${c.view_id} (${c.chart_type}) has clipped SVG labels: ${c.clipped_texts.map((x) => `${x.text}(L:${x.left_diff},R:${x.right_diff},T:${x.top_diff},B:${x.bottom_diff})`).join(', ')}`);
       }
+      if (c.overlapping_texts?.length) {
+        failures.push(`${r.label} chart ${c.view_id} (${c.chart_type}) has overlapping SVG labels: ${c.overlapping_texts.map((x) => `"${x.a}"×"${x.b}"(${x.overlap_x}x${x.overlap_y}px)`).join(', ')}`);
+      }
+    }
+    if (r.duplicate_svg_ids?.length) {
+      failures.push(`${r.label} duplicate SVG element IDs: ${r.duplicate_svg_ids.map((d) => `${d.id}×${d.count}`).join(', ')}`);
     }
   }
   if (errors.length) failures.push(`console errors: ${errors.join(' | ')}`);

@@ -5,31 +5,13 @@ import argparse
 import json
 import math
 import os
+import sys
 
+_TPL_DIR = os.path.dirname(os.path.abspath(__file__))
+if _TPL_DIR not in sys.path:
+    sys.path.insert(0, _TPL_DIR)
 
-def load_table_rows(run_dir, table_id=None, include_duplicates=False):
-    manifest_path = os.path.join(run_dir, "dataset-manifest.json")
-    data_path = os.path.join(run_dir, "normalized-dataset.jsonl")
-    if os.path.isfile(manifest_path):
-        manifest = json.load(open(manifest_path, encoding="utf-8"))
-        tables = manifest.get("tables") or []
-        chosen = (
-            next((t for t in tables if t.get("table_id") == table_id), None)
-            if table_id
-            else (tables[0] if tables else None)
-        )
-        if chosen:
-            data_path = os.path.join(run_dir, chosen["path"])
-    rows = []
-    with open(data_path, encoding="utf-8") as fh:
-        for line in fh:
-            if not line.strip():
-                continue
-            row = json.loads(line)
-            if not include_duplicates and row.get("canonical_sample") is False:
-                continue
-            rows.append(row)
-    return rows
+from _common import load_table_rows, r6  # noqa: E402
 
 
 def to_finite(v):
@@ -38,10 +20,6 @@ def to_finite(v):
     if isinstance(v, (int, float)) and math.isfinite(v):
         return float(v)
     return None
-
-
-def r6(v):
-    return round(float(v), 6)
 
 
 def main():

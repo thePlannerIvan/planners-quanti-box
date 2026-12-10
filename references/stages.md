@@ -44,10 +44,10 @@
 
 ### 1. 规范清洗与`来源台账（Source Index）`（Standard / Deep 必选）
 
-- 保持原始文件只读不覆盖；运行 `node "<Q>/scripts/quanti.mjs" normalize`（单文件直接传参，多文件或混合来源等级用 `--inputs-config`），严格执行已确认的 `--entity-key`、`--dedup-policy`（`keep-first` / `keep-last` / `keep-all-tagged` / `error-on-duplicate`）与跨表 `--join-keys` 检查。
-- 按文件显式声明各自 `provenance`（`primary` / `secondary` / `press` / `summary`），活跃计算仅消费 `primary` / `secondary` / `press` 来源；部分读取或抽样时显式分离 `--read-scope` 与 `--gap-scope` 并写明 `--reason` 与 `--impact`；`unread` / `excluded` 自动跳过磁盘解析并保留盲区记录。
-- 产出 `normalized-dataset.jsonl`（或多表）、`dataset-manifest.json` 与经 `planners-fact-check` 校验通过的 `source-index.json`（`source-index/2.1.0`）。
-- **混合数据跨箱接力**：运行 `node "<Q>/scripts/quanti.mjs" normalize --from-quali-analysis <quali-run-dir> --output <normalized.jsonl>` 原生消费 `planners-quali-box` 产出的`编码语料（coded-corpus）`（`coded-corpus.jsonl`），保留 `record_id`/`source_id` 并展平 `primary_code`/`codes`/`code__*` 二值列，同时经 `fact-check.mjs ledger import-analysis` 自动继承上游 `provenance` 上限与全部 `blind_spots[]`；后续证据卡可合法引用已登记的 `evidence_id`。
+- 保持原始文件只读不覆盖；运行 `node "<Q>/scripts/quanti.mjs" normalize`（单文件直接传参，多文件或混合来源等级用 `--inputs-config`），严格执行已确认的 `--entity-key`、`--dedup-policy`（`keep-first` / `keep-last` / `keep-all-tagged` / `error-on-duplicate` / `group-entity`，其中 `group-entity` 按 `source_group + entity_key` 分组内去重并保留跨品牌或跨批次同主键观测）与跨表 `--join-keys` 检查。
+- 按文件显式声明各自 `provenance`（`source` / `unverified_summary`），活跃计算严禁消费 `unverified_summary`（无原件摘要）；部分读取或抽样时显式分离 `--read-scope` 与 `--gap-scope` 并写明 `--reason` 与 `--impact`；`unread` / `excluded` 自动跳过磁盘解析并保留盲区记录。
+- 产出 `normalized-dataset.jsonl`（或多表）、`dataset-manifest.json` 与经 `planners-fact-check` 校验通过的 `source-index.json`（`source-index/3.0.0`，只读兼容 `2.1.0`）。
+- **混合数据跨箱接力**：运行 `node "<Q>/scripts/quanti.mjs" normalize --from-quali-analysis <quali-run-dir> --output <normalized.jsonl>` 原生消费 `planners-quali-box` 产出的`编码语料（coded-corpus）`（`coded-corpus.jsonl`），完整保留 `record_id`/`source_id` 与上游 `raw_meta` 数值及属性列、展平 `primary_code`/`codes`/`code__*` 二值列，同时经 `fact-check.mjs ledger import-analysis` 按最差兜底继承 `provenance` 上限（合法原始输入签发 `verified_derived`，混入 `unverified_summary` 拒签）与全部 `blind_spots[]`；后续证据卡可合法引用已登记的 `evidence_id`。
 
 ### 2. 脚本直出计算与`计算轨迹（computation_trace）`绑定
 
@@ -101,7 +101,7 @@ node "<Q>/scripts/quanti.mjs" visual-smoke <RUN_DIRECTORY>
 ```
 
 - `quanti.mjs render` 经`单源编译（Single-source render）`一次产出内容一致的 `analysis-report.html`（单文件离线、含 `<meta name="artifact-version">` 与标准水印 `阿祖不看 TVC · demyth.info`）与 `analysis-report.md`（完整包含核心 KPI、正文章节表、全部图表底层数据表、业务解读、反证与边界）。
-- `quanti.mjs check --stage final` 核验全部哈希指纹、离线单文件契约、逐图 `data-render-values-sha256` 与 Markdown 双向数字同步；通过后自动写出 `verified-analysis.json` 并登记回 `source-index.json` 的`可继承的分析结果（verified_analysis）`（完整继承上游 `provenance` 上限与全部 `blind_spots[]`）。Quick 档需交接下游时加 `--register-handoff --provenance primary|secondary|press`。
+- `quanti.mjs check --stage final` 在内存中确定性重编并逐字节/SHA-256 强比对 `analysis-report.html` 与 `analysis-report.md`（硬阻断直接热改 HTML 或 Markdown），核验全部哈希指纹、离线单文件契约与逐图 `data-render-values-sha256`；通过后自动写出 `verified-analysis.json` 并以 `verified_derived` 登记回 `source-index.json`（`source-index/3.0.0`，按最差兜底继承上游血统上限与全部 `blind_spots[]`）。Quick 档需交接下游时加 `--register-handoff`（默认原始输入为 `source`）。
 
 ### 2. `visual-smoke` 与一次`看图核对数据`
 

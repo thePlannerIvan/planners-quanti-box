@@ -3,25 +3,38 @@
  *
  * 唯一真源：`<runDir>/source-index.json` 中以 `audit_layer.mode === "verified_analysis"`
  * 导入的 Quali 分析条目所绑定的 `evidence-index.json`（含上游 `source-index.json` 逐文件
- * provenance 核验，杜绝任何形式的 summary 跨箱洗白）。
+ * provenance 核验，杜绝任何形式的 unverified_summary 跨箱洗白）。
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { CURRENT_SOURCE_INDEX_VERSION, normalizeProvenance } from './provenance.mjs';
 
-const ALLOWED_FORMAL_PROVENANCE = new Set(['primary', 'secondary', 'press']);
+const ALLOWED_FORMAL_PROVENANCE = new Set(['source', 'verified_derived']);
 
-const EVIDENCE_ROLE_LABELS = {
+export const EVIDENCE_ROLE_LABELS = {
   survey_open_ended: '问卷开放题',
   consumer_spontaneous: '消费者自述',
   consumer_interview: '消费者访谈',
+  interview_excerpt: '访谈摘录',
   brand_official: '品牌官方表达',
   brand_campaign: '品牌传播素材',
-  community_member: '社群成员发言',
-  counter_signal: '反证信号',
+  commercial_inferred: '商业合作线索',
+  commercial_promo: '商业推广内容',
+  community_member: '社群成员互动',
+  nps_detractor: 'NPS 贬损反馈',
+  counter_signal: '反证边界',
+  experience_detail: '体验细节',
+  customer_service: '客服/工单反馈',
   behavioral_trace: '行为线索',
   secondary_summary: '二次摘要',
 };
+
+export function isValidEvidenceRole(role) {
+  if (typeof role !== 'string') return false;
+  const trimmed = role.trim();
+  return trimmed.length > 0 && trimmed.toLowerCase() !== 'unassigned';
+}
 
 function isBlank(v) {
   return v === null || v === undefined || String(v).trim() === '';
@@ -70,9 +83,15 @@ function loadUpstreamProvenanceMap(indexDir, upstreamRef) {
   if (!fs.existsSync(absUp) || !fs.statSync(absUp).isFile()) return map;
   try {
     const upDoc = JSON.parse(fs.readFileSync(absUp, 'utf8'));
+    const upContractVersion = upDoc?.contract_version ?? null;
     for (const s of upDoc?.sources ?? []) {
-      if (s?.source_id && s?.provenance) {
-        map.set(s.source_id, s.provenance);
+      if (s?.source_id) {
+        map.set(s.source_id, {
+          provenance: s.provenance ?? null,
+          skipped: isSkippedCoverage(s.coverage?.status),
+          isVerifiedAnalysis: s.audit_layer?.mode === 'verified_analysis',
+          contractVersion: upContractVersion,
+        });
       }
     }
   } catch {
@@ -100,6 +119,7 @@ export function loadImportedQualiEvidence(runDir) {
   }
 
   const siDir = path.dirname(siPath);
+  const siContractVersion = siDoc?.contract_version ?? null;
   for (const src of siDoc?.sources ?? []) {
     if (isSkippedCoverage(src?.coverage?.status)) continue;
     if (src?.audit_layer?.mode !== 'verified_analysis') continue;
@@ -138,12 +158,16 @@ export function loadImportedQualiEvidence(runDir) {
       }
       for (const entry of evDoc?.entries ?? []) {
         if (!entry || isBlank(entry.evidence_id)) continue;
-        const originProv = upstreamProvById.get(entry.source_id) ?? null;
+        const originMeta = upstreamProvById.get(entry.source_id) ?? null;
         byId.set(entry.evidence_id, {
           ...entry,
           verified_source_id: src.source_id,
           verified_provenance: src.provenance ?? null,
-          origin_provenance: originProv,
+          verified_contract_version: siContractVersion,
+          origin_provenance: originMeta?.provenance ?? null,
+          origin_contract_version: originMeta?.contractVersion ?? null,
+          origin_skipped: originMeta?.skipped ?? false,
+          origin_is_verified_analysis: originMeta?.isVerifiedAnalysis ?? false,
           evidence_index_path: absEv,
         });
       }
@@ -161,6 +185,8 @@ export function resolveQualiEvidenceRefs(runDir, spec) {
       resolved: new Map(),
       missing: [],
       summaryViolations: [],
+      roleViolations: [],
+      fileIntegrityErrors: [],
       integrityErrors: [],
       verifiedSources: [],
     };
@@ -170,6 +196,7 @@ export function resolveQualiEvidenceRefs(runDir, spec) {
   const resolved = new Map();
   const missing = [];
   const summaryViolations = [];
+  const roleViolations = [];
 
   for (const { ownerLabel, evidence_id: eid } of cited) {
     const entry = loaded.byId.get(eid);
@@ -177,28 +204,51 @@ export function resolveQualiEvidenceRefs(runDir, spec) {
       missing.push(`${ownerLabel}->${eid}`);
       continue;
     }
-    const verifiedProv = entry.verified_provenance;
-    const originProv = entry.origin_provenance;
+    if (!isValidEvidenceRole(entry.evidence_role)) {
+      roleViolations.push(
+        `${ownerLabel}->${eid} (evidence_role=${JSON.stringify(entry.evidence_role ?? null)})`,
+      );
+      continue;
+    }
+    const verifiedProvRaw = entry.verified_provenance;
+    const originProvRaw = entry.origin_provenance;
+    const normVerified = normalizeProvenance(verifiedProvRaw, {
+      isVerifiedAnalysis: true,
+      contractVersion: entry.verified_contract_version ?? CURRENT_SOURCE_INDEX_VERSION,
+    }).value;
+    const normOrigin = originProvRaw !== null
+      ? normalizeProvenance(originProvRaw, {
+        isVerifiedAnalysis: entry.origin_is_verified_analysis,
+        contractVersion: entry.origin_contract_version ?? CURRENT_SOURCE_INDEX_VERSION,
+      }).value
+      : null;
     if (
-      verifiedProv === 'summary'
-      || originProv === 'summary'
-      || !ALLOWED_FORMAL_PROVENANCE.has(verifiedProv)
-      || (originProv !== null && !ALLOWED_FORMAL_PROVENANCE.has(originProv))
+      entry.origin_skipped
+      || normVerified === 'unverified_summary'
+      || normOrigin === 'unverified_summary'
+      || !ALLOWED_FORMAL_PROVENANCE.has(normVerified)
+      || (originProvRaw !== null && !ALLOWED_FORMAL_PROVENANCE.has(normOrigin))
     ) {
       summaryViolations.push(
-        `${ownerLabel}->${eid} (verified_analysis=${entry.verified_source_id}, provenance=${verifiedProv}${originProv ? `, origin_source=${entry.source_id}:${originProv}` : ''})`,
+        `${ownerLabel}->${eid} (verified_analysis=${entry.verified_source_id}, provenance=${verifiedProvRaw}${originProvRaw ? `, origin_source=${entry.source_id}:${originProvRaw}` : ''}${entry.origin_skipped ? ', origin_skipped=true' : ''})`,
       );
       continue;
     }
     resolved.set(eid, entry);
   }
 
+  const roleIntegrityMessages = roleViolations.map(
+    (v) => `禁止引用未分配或空白 evidence_role 的定性原音证据（不得为空或 "unassigned"）：${v}`,
+  );
+
   return {
     citedCount: cited.length,
     resolved,
     missing,
     summaryViolations,
-    integrityErrors: loaded.integrityErrors,
+    roleViolations,
+    fileIntegrityErrors: loaded.integrityErrors,
+    integrityErrors: [...loaded.integrityErrors, ...roleIntegrityMessages],
     verifiedSources: loaded.verifiedSources,
   };
 }

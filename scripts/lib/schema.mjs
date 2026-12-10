@@ -1,16 +1,40 @@
+/**
+ * ADR-0019 Sibling Sync Pair [schema-validator]:
+ *   - 00-system/planners-fact-check/scripts/lib/schema-validate.mjs
+ *   - 01-data-analysis/planners-quali-box/scripts/lib/schema.mjs
+ *   - 01-data-analysis/planners-quanti-box/scripts/lib/schema.mjs
+ * Cross-repo parity test: _maintenance/test_shared_primitives_parity.mjs
+ */
 import fs from 'node:fs';
+import path from 'node:path';
+
+const schemaCache = new Map();
+const patternCache = new Map();
+
+function getCompiledPattern(pattern) {
+  let re = patternCache.get(pattern);
+  if (!re) {
+    re = new RegExp(pattern);
+    patternCache.set(pattern, re);
+  }
+  return re;
+}
 
 const typeOf = (value) => {
   if (value === null) return 'null';
   if (Array.isArray(value)) return 'array';
-  if (Number.isInteger(value)) return 'integer';
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return String(value);
+    if (Number.isInteger(value)) return 'integer';
+    return 'number';
+  }
   return typeof value;
 };
 
 function matchesType(value, expected) {
-  const actual = typeOf(value);
-  if (expected === 'number') return actual === 'number' || actual === 'integer';
-  return actual === expected;
+  if (expected === 'number') return typeof value === 'number' && Number.isFinite(value);
+  if (expected === 'integer') return typeof value === 'number' && Number.isInteger(value);
+  return typeOf(value) === expected;
 }
 
 function resolveRef(root, ref) {
@@ -46,7 +70,7 @@ function walk(schema, value, at, errors, root=schema) {
   if(schema.if){const trial=[];walk(schema.if,value,at,trial,root);if(trial.length===0&&schema.then)walk(schema.then,value,at,errors,root);else if(trial.length&&schema.else)walk(schema.else,value,at,errors,root)}
   if (typeof value === 'string') {
     if (schema.minLength !== undefined && value.length < schema.minLength) errors.push(`${at} is shorter than ${schema.minLength}`);
-    if (schema.pattern && !new RegExp(schema.pattern).test(value)) errors.push(`${at} does not match ${schema.pattern}`);
+    if (schema.pattern && !getCompiledPattern(schema.pattern).test(value)) errors.push(`${at} does not match ${schema.pattern}`);
     if(schema.format==='date-time'&&Number.isNaN(Date.parse(value)))errors.push(`${at} must be an ISO date-time`);
   }
   if (typeof value === 'number') {
@@ -64,7 +88,7 @@ function walk(schema, value, at, errors, root=schema) {
     if (schema.minProperties !== undefined && keys.length < schema.minProperties) errors.push(`${at} needs at least ${schema.minProperties} properties`);
     for (const key of schema.required ?? []) if (!Object.prototype.hasOwnProperty.call(value, key)) errors.push(`${at} missing required property ${key}`);
     if (schema.propertyNames?.pattern) {
-      const pattern = new RegExp(schema.propertyNames.pattern);
+      const pattern = getCompiledPattern(schema.propertyNames.pattern);
       for (const key of keys) if (!pattern.test(key)) errors.push(`${at}.${key} has invalid property name`);
     }
     for (const key of keys) {
@@ -82,6 +106,11 @@ export function validateAgainstSchema(value, schema, label = 'value') {
 }
 
 export function loadAndValidateSchema(schemaPath, value, label) {
-  const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
+  const abs = path.resolve(schemaPath);
+  let schema = schemaCache.get(abs);
+  if (!schema) {
+    schema = JSON.parse(fs.readFileSync(abs, 'utf8'));
+    schemaCache.set(abs, schema);
+  }
   validateAgainstSchema(value, schema, label);
 }

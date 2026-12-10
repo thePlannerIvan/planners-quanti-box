@@ -1,10 +1,9 @@
 /**
- * planners-quanti-box 数据清洗、规范去重、多表连接检查与批量 source-index/2.1.0 登记深模块。
+ * planners-quanti-box 数据清洗、规范去重、多表连接检查与批量 source-index/3.0.0 登记深模块。
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { cliFail, listFlag, parseStrictArgs, strFlag } from './cli-args.mjs';
 import {
@@ -17,13 +16,18 @@ import {
   writeJson,
 } from './data.mjs';
 import { extractCompositeKey, profileColumn } from './inspect-core.mjs';
-import { moduleScript } from './planners-modules.mjs';
+import { invokeFactCheck, resolveFactCheckCli } from './fact-check-client.mjs';
+import {
+  PROVENANCE_RANK,
+  VALID_PROVENANCES,
+  VALID_RAW_PROVENANCES,
+  computeProvenanceCeiling,
+} from './provenance.mjs';
 import { loadAndValidateSchema } from './schema.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const MANIFEST_SCHEMA = path.resolve(HERE, '../../contracts/dataset-manifest.schema.json');
 
-const VALID_PROVENANCES = new Set(['primary', 'secondary', 'press', 'summary']);
 const VALID_COVERAGES = new Set(['full', 'partial', 'sampled', 'excluded', 'unread']);
 const VALID_KINDS = new Set(['document', 'workbook', 'corpus', 'image', 'media', 'other']);
 const VALID_DEDUP_POLICIES = new Set([
@@ -59,14 +63,14 @@ export const NORMALIZE_HELP = `用法：
   --table-id <id>               单表默认 table_id（默认 observations）
   --observation-unit <str>      观察单位说明（默认 record）
   --sheet <name|index>          Excel 工作表名称或 0 基序号（默认 0）
-  --header-row <index|auto>     0 基表头行号或 auto 自动探测（默认 auto）
+  --header-row <row|auto>       1 基表头行号（>= 1，首行为 1）或 auto 自动探测（默认 auto）
   --entity-key <cols>           显式实体主键（多列用逗号分隔）；绝不隐式猜测复合键
-  --dedup-policy <policy>       规范去重口径：keep-first | keep-last | keep-all-tagged | error-on-duplicate
-  --drop-duplicates             与 keep-first/keep-last 配合时从输出移除非规范重复行（默认保留并标 canonical_sample=false）
+  --dedup-policy <policy>       规范去重口径：keep-first | keep-last | keep-all-tagged | error-on-duplicate | group-entity（按 source_group + entity_key 分组内去重，保留跨品牌/跨批次同主键观测）
+  --drop-duplicates             与 keep-first / keep-last / group-entity 配合时从输出移除非规范重复行（默认保留并标 canonical_sample=false）
   --join-keys <spec>            多表连接覆盖检查，格式 leftTable.col=rightTable.col 或共享列名（可重复）
   --percent-scale <mode>        百分比列归一化口径：strict（混合时拒算，默认）| fraction | percent
   --no-coerce                   禁用自动类型/单位清洗（仅裁剪空白并生成 row_id）
-  --provenance <level>          全局来源等级：primary | secondary | press | summary（逐文件由 --inputs-config 覆盖；导入 Quali 时严禁越过上游上限）
+  --provenance <level>          全局来源等级：source | unverified_summary（导入 Quali 时可传 verified_derived | unverified_summary，严禁越过上游最差兜底上限）
   --coverage <status>           全局覆盖状态：full | partial | sampled | excluded | unread
   --read-scope <str>            已读范围（partial/sampled 必填）
   --gap-scope <str>             未读缺口（partial/sampled 必填，与 --read-scope 严格分离）
@@ -77,7 +81,6 @@ export const NORMALIZE_HELP = `用法：
   --help, -h                    显示帮助
 `;
 
-const PROVENANCE_RANK = { primary: 4, secondary: 3, press: 2, summary: 1 };
 const CODED_STRING_PRESERVE_COLS = new Set([
   'record_id',
   'source_id',
@@ -94,19 +97,6 @@ const CODED_STRING_PRESERVE_COLS = new Set([
   'text',
   'context',
 ]);
-
-function computeProvenanceCeiling(provenances) {
-  let best = null;
-  let bestRank = 0;
-  for (const p of provenances) {
-    const rank = PROVENANCE_RANK[p] || 0;
-    if (rank > bestRank) {
-      bestRank = rank;
-      best = p;
-    }
-  }
-  return best;
-}
 
 function firstExistingFile(candidates) {
   return candidates.find((p) => p && fs.existsSync(p) && fs.statSync(p).isFile()) ?? null;
@@ -198,7 +188,10 @@ function resolveQualiHandoffBundle(qualiRunArg, codedCorpusArg, customQualiSourc
   for (const upId of manifest.derived_from_sources) {
     const upSrc = upById.get(upId);
     if (!upSrc) cliFail(`Quali verified-analysis.json 的 derived_from_sources 引用未知来源：${upId}`, 1);
-    if (!isSkippedCoverage(upSrc.coverage?.status) && upSrc.provenance) {
+    if (isSkippedCoverage(upSrc.coverage?.status)) {
+      cliFail(`Quali verified-analysis.json 的 derived_from_sources 包含未读/已排除来源：${upId}`, 1);
+    }
+    if (upSrc.provenance) {
       upstreamProvs.push(upSrc.provenance);
     }
   }
@@ -315,16 +308,19 @@ function flattenCodedCorpusTable(loaded, { normalizedCorpusPath = null, fallback
     const out = {};
 
     // 1. Enrich missing metadata / numeric fields from Quali normalized-corpus.jsonl first
+    // planners-quali-box ingest-core writes `raw_meta`; also merge legacy `extra` if present for backward safety
     if (corpusRec) {
       for (const field of ENRICH_CORPUS_FIELDS) {
         if (corpusRec[field] !== undefined && corpusRec[field] !== null && corpusRec[field] !== '') {
           out[field] = corpusRec[field];
         }
       }
-      if (corpusRec.extra && typeof corpusRec.extra === 'object' && !Array.isArray(corpusRec.extra)) {
-        for (const [ek, ev] of Object.entries(corpusRec.extra)) {
-          if (!(ek in out) && ev !== undefined && (typeof ev !== 'object' || ev === null)) {
-            out[ek] = ev;
+      for (const metaBag of [corpusRec.raw_meta, corpusRec.extra]) {
+        if (metaBag && typeof metaBag === 'object' && !Array.isArray(metaBag)) {
+          for (const [ek, ev] of Object.entries(metaBag)) {
+            if (!(ek in out) && ev !== undefined && (typeof ev !== 'object' || ev === null)) {
+              out[ek] = ev;
+            }
           }
         }
       }
@@ -333,7 +329,7 @@ function flattenCodedCorpusTable(loaded, { normalizedCorpusPath = null, fallback
     // 2. Apply coded-corpus.jsonl columns on top (never losing coded values)
     for (const [k, v] of Object.entries(rawRow)) {
       if (k === 'codes' || k === 'primary_code') continue;
-      if (k === 'extra' && v && typeof v === 'object' && !Array.isArray(v)) {
+      if ((k === 'raw_meta' || k === 'extra') && v && typeof v === 'object' && !Array.isArray(v)) {
         for (const [ek, ev] of Object.entries(v)) {
           if (!(ek in out)) {
             out[ek] = ev !== null && typeof ev === 'object' ? JSON.stringify(ev) : ev;
@@ -402,16 +398,19 @@ function normalizeDedupPolicy(raw) {
   if (!raw) return null;
   const key = DEDUP_ALIASES[raw] ?? raw;
   if (!VALID_DEDUP_POLICIES.has(key)) {
-    cliFail(`非法 --dedup-policy "${raw}"；允许：keep-first | keep-last | keep-all-tagged | error-on-duplicate`);
+    cliFail(`非法 --dedup-policy "${raw}"；允许：keep-first | keep-last | keep-all-tagged | error-on-duplicate | group-entity`);
   }
   return key;
 }
 
 function parseHeaderRowSpec(raw) {
   if (raw === undefined || raw === null || raw === 'auto') return 'auto';
-  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0) return raw;
-  if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) return Number.parseInt(raw.trim(), 10);
-  cliFail(`header_row 必须是 0 基非负整数或 "auto"，收到：${raw}`);
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 1) return raw;
+  if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) {
+    const num = Number.parseInt(raw.trim(), 10);
+    if (num >= 1) return num;
+  }
+  cliFail(`header_row 必须是 >= 1 的 1 基整数（首行为 1）或 "auto"，收到：${raw}`);
 }
 
 function loadInputsConfig(configPath, defaults) {
@@ -491,11 +490,11 @@ function validateInputSpecs(specs) {
     if (!skipped && !TABLE_ID_RE.test(s.tableId)) {
       cliFail(`来源 ${s.sourceId} 的 table_id 非法：${s.tableId}（须匹配 ^[a-z][a-z0-9_-]*$）`);
     }
-    if (s.provenance !== undefined && s.provenance !== null && !VALID_PROVENANCES.has(s.provenance)) {
-      cliFail(`来源 ${s.sourceId} 的 provenance 非法：${s.provenance}（允许 primary | secondary | press | summary）`);
+    if (s.provenance !== undefined && s.provenance !== null && !VALID_RAW_PROVENANCES.has(s.provenance)) {
+      cliFail(`来源 ${s.sourceId} 的 provenance 非法：${s.provenance}（source-index/3.0.0 原始输入仅允许 source | unverified_summary）`);
     }
     if (!skipped && isBlank(s.provenance)) {
-      cliFail(`来源 ${s.sourceId} 必须显式指定 provenance（primary | secondary | press | summary），严禁静默默认 primary`);
+      cliFail(`来源 ${s.sourceId} 必须显式指定 provenance（source | unverified_summary），严禁静默缺省`);
     }
     if (s.coverage === 'partial' || s.coverage === 'sampled') {
       if (isBlank(s.readScope)) {
@@ -706,8 +705,10 @@ function evaluateJoinCheck(spec, tablesById) {
     return { map, missing };
   };
 
-  const lInfo = countKeys(leftTable.rows, left.column);
-  const rInfo = countKeys(rightTable.rows, right.column);
+  const leftCol = leftTable.colRemap?.get(left.column) ?? left.column;
+  const rightCol = rightTable.colRemap?.get(right.column) ?? right.column;
+  const lInfo = countKeys(leftTable.rows, leftCol);
+  const rInfo = countKeys(rightTable.rows, rightCol);
 
   const matched = [];
   const leftOnly = [];
@@ -752,7 +753,7 @@ function evaluateJoinCheck(spec, tablesById) {
   };
 }
 
-export function runNormalizeCommand(argv) {
+export async function runNormalizeCommand(argv) {
   const parsed = parseStrictArgs(argv, {
     booleans: ['--drop-duplicates', '--no-coerce'],
     values: [
@@ -854,6 +855,7 @@ export function runNormalizeCommand(argv) {
       qualiProvenanceOverride = defaults.provenance;
     }
     const effectiveQualiProv = qualiProvenanceOverride ?? qualiBundle.provenanceCeiling;
+    const codedTableProv = effectiveQualiProv === 'unverified_summary' ? 'unverified_summary' : 'source';
     const explicitTableId = strFlag(parsed.flags, '--table-id');
     const codedTableId = hasExtraRawInputs && !explicitTableId
       ? 'coded_corpus'
@@ -868,14 +870,14 @@ export function runNormalizeCommand(argv) {
       sourceGroup: path.basename(qualiBundle.codedCorpusPath, path.extname(qualiBundle.codedCorpusPath)),
       kind: 'corpus',
       role: `定性编码语料（源自 ${qualiBundle.qualiSourceId}）`,
-      provenance: effectiveQualiProv,
+      provenance: codedTableProv,
       coverage: 'full',
       readScope: null,
       gapScope: null,
       reason: null,
       impact: null,
       sheet: 0,
-      headerRow: 0,
+      headerRow: 1,
       url: null,
       acquisition: null,
       notes: `跨箱导入自 ${qualiBundle.qualiSourceId}（verified_analysis）`,
@@ -901,7 +903,7 @@ export function runNormalizeCommand(argv) {
       reason: defaults.reason,
       impact: defaults.impact,
       sheet: 0,
-      headerRow: 0,
+      headerRow: 1,
       url: null,
       acquisition: null,
       notes: '',
@@ -973,6 +975,8 @@ export function runNormalizeCommand(argv) {
   const rowRangesBySourceId = new Map();
   const tablePathBySourceId = new Map();
   const coercionOverview = {};
+  const renamedColumnsOverview = {};
+  const warnings = [];
 
   for (const [tableId, group] of tableGroups.entries()) {
     const tableOutPath = isMultiTable
@@ -982,12 +986,32 @@ export function runNormalizeCommand(argv) {
         : path.join(outputDir, `normalized-${tableId}.jsonl`);
 
     const rawRowsCombined = group.items.flatMap((it) => it.loaded.rows);
-    const colNames = [...new Set(group.items.flatMap((it) => it.loaded.columns))];
+    const rawColNames = [...new Set(group.items.flatMap((it) => it.loaded.columns))];
     const anyExcel = group.items.some((it) => it.isExcel);
     const hasCodedCorpus = group.items.some((it) => it.isCodedCorpus);
 
+    // Isolate user-supplied `row_id` column so it NEVER overwrites the generated system primary key `row_id`
+    const colRemap = new Map();
+    const reverseRemap = new Map();
+    const usedOutCols = new Set(rawColNames.filter((c) => c !== 'row_id'));
+    if (rawColNames.includes('row_id')) {
+      let candidate = 'source_row_id';
+      let suffix = 2;
+      while (usedOutCols.has(candidate)) {
+        candidate = `source_row_id_${suffix}`;
+        suffix += 1;
+      }
+      colRemap.set('row_id', candidate);
+      reverseRemap.set(candidate, 'row_id');
+      usedOutCols.add(candidate);
+      renamedColumnsOverview[tableId] = { row_id: candidate };
+      warnings.push(`表 "${tableId}" 原始输入包含保留列名 "row_id"，已隔离重命名为 "${candidate}" 以保护系统主键 row_id`);
+    }
+    const colNames = rawColNames.map((c) => colRemap.get(c) ?? c);
+
     const colProfiles = new Map();
-    for (const col of colNames) {
+    for (const rawCol of rawColNames) {
+      const col = colRemap.get(rawCol) ?? rawCol;
       if (hasCodedCorpus && CODED_STRING_PRESERVE_COLS.has(col)) {
         colProfiles.set(col, {
           name: col,
@@ -997,7 +1021,7 @@ export function runNormalizeCommand(argv) {
         });
         continue;
       }
-      const prof = profileColumn(col, rawRowsCombined.map((r) => r[col]), { isExcel: anyExcel });
+      const prof = profileColumn(col, rawRowsCombined.map((r) => r[rawCol]), { isExcel: anyExcel });
       if (doCoerce && prof.mixed_scale && percentScale === 'strict') {
         cliFail(
           `表 "${tableId}" 列 "${col}" 同时包含带 % 数值（如 ${prof.scale_breakdown.percent_tagged.samples.slice(0, 3).join(', ')}）与无 % 数值（如 ${prof.scale_breakdown.plain_numeric.samples.slice(0, 3).join(', ')}）；禁止静默混算，请先清洗或显式传入 --percent-scale fraction|percent`,
@@ -1028,12 +1052,13 @@ export function runNormalizeCommand(argv) {
           source_id: item.sourceId,
           source_file: item.absPath,
           source_group: item.sourceGroup,
-          source_row: (item.loaded.header_row ?? 0) + i + 2,
+          source_row: (item.loaded.header_row ?? 0) + i + 1,
         };
         const rawAudit = {};
 
         for (const [rawKey, rawVal] of Object.entries(rawRow)) {
-          const col = String(rawKey).trim();
+          const rawCol = String(rawKey).trim();
+          const col = colRemap.get(rawCol) ?? rawCol;
           const prof = colProfiles.get(col);
           if (!doCoerce || !prof) {
             cleanRow[col] = typeof rawVal === 'string' ? rawVal.trim() : rawVal;
@@ -1061,15 +1086,23 @@ export function runNormalizeCommand(argv) {
       tablePathBySourceId.set(item.sourceId, tableOutPath);
     }
 
-    const deduped = applyDedupPolicy(tableRows, { entityKey, dedupPolicy, dropDuplicates });
+    const effectiveEntityKey = entityKey
+      ? String(entityKey).split(',').map((s) => {
+          const k = s.trim();
+          return colRemap.get(k) ?? k;
+        }).filter(Boolean).join(',')
+      : null;
+    const deduped = applyDedupPolicy(tableRows, { entityKey: effectiveEntityKey, dedupPolicy, dropDuplicates });
     preparedTables.set(tableId, {
       tableId,
       observationUnit: group.observationUnit,
       outPath: tableOutPath,
       rows: deduped.rows,
       dedupSummary: deduped.summary,
+      colRemap,
       columns: colNames.map((c) => ({
         name: c,
+        ...(reverseRemap.has(c) ? { original_name: reverseRemap.get(c) } : {}),
         inferred_type: colProfiles.get(c).inferred_type,
         scale_status: colProfiles.get(c).scale_status,
         percent_scale: colProfiles.get(c).inferred_type === 'percent' ? (percentScale === 'percent' ? 'percent' : 'fraction') : null,
@@ -1132,6 +1165,7 @@ export function runNormalizeCommand(argv) {
       enabled: doCoerce,
       percent_scale: percentScale,
       tables: coercionOverview,
+      ...(Object.keys(renamedColumnsOverview).length > 0 ? { renamed_columns: renamedColumnsOverview } : {}),
     },
     join_checks: joinChecks,
     inputs: specs.map((s) => {
@@ -1201,12 +1235,11 @@ export function runNormalizeCommand(argv) {
     return item;
   });
 
-  const factCheckCli = moduleScript('planners-fact-check', 'scripts/fact-check.mjs');
-  const runFactCheck = (cliArgs, stdinText = undefined) => {
-    const res = spawnSync(process.execPath, [factCheckCli, ...cliArgs], {
-      encoding: 'utf8',
-      input: stdinText,
-      maxBuffer: 16 * 1024 * 1024,
+  const factCheckCli = resolveFactCheckCli();
+  const runFactCheck = async (cliArgs, stdinText = undefined) => {
+    const res = await invokeFactCheck(cliArgs, {
+      cliPath: factCheckCli,
+      stdin: stdinText,
     });
     if (res.status !== 0) {
       cliFail(`planners-fact-check 执行失败 (${cliArgs.join(' ')}): ${(res.stderr || res.stdout || '').trim()}`, 1);
@@ -1214,7 +1247,7 @@ export function runNormalizeCommand(argv) {
     return res.stdout;
   };
 
-  runFactCheck(['ledger', 'init', indexPath, '--source-root', sourceRoot]);
+  await runFactCheck(['ledger', 'init', indexPath, '--source-root', sourceRoot]);
 
   let qualiHandoffReceipt = null;
   if (qualiBundle) {
@@ -1225,7 +1258,7 @@ export function runNormalizeCommand(argv) {
       ...(qualiProvenanceOverride ? ['--provenance', qualiProvenanceOverride] : []),
       '--strict-files',
     ];
-    const importStdout = runFactCheck(importArgs);
+    const importStdout = await runFactCheck(importArgs);
     const importParsed = JSON.parse(importStdout);
     qualiHandoffReceipt = {
       source_id: importParsed.source_id,
@@ -1234,10 +1267,10 @@ export function runNormalizeCommand(argv) {
       provenance: importParsed.provenance,
       inherited_blind_spots: importParsed.inherited_blind_spots,
     };
-    // Ensure coded-corpus batch item strictly matches imported provenance (zero laundering)
+    // Ensure coded-corpus batch item strictly reflects imported provenance (normalized_table uses source | unverified_summary)
     const codedBatchItem = batchItems.find((b) => b.source_id === `${sanitizeSourceIdToken(qualiBundle.qualiSourceId)}-coded-corpus`);
     if (codedBatchItem) {
-      codedBatchItem.provenance = importParsed.provenance;
+      codedBatchItem.provenance = importParsed.provenance === 'unverified_summary' ? 'unverified_summary' : 'source';
     }
     manifest.quali_handoff = qualiHandoffReceipt;
     loadAndValidateSchema(MANIFEST_SCHEMA, manifest, 'dataset-manifest');
@@ -1245,14 +1278,14 @@ export function runNormalizeCommand(argv) {
   }
 
   const hasGlobalBlindSpots = globalBlindSpots.length > 0;
-  runFactCheck(
+  await runFactCheck(
     ['ledger', 'register-batch', indexPath, ...(hasGlobalBlindSpots ? [] : ['--stamp', '--strict-files'])],
     JSON.stringify(batchItems),
   );
   if (hasGlobalBlindSpots) {
     for (const bs of globalBlindSpots) {
       const gap = bs.gap_scope ?? bs.scope;
-      runFactCheck([
+      await runFactCheck([
         'ledger', 'blind-spot', indexPath,
         ...(bs.source_id ? ['--source-id', bs.source_id] : []),
         '--gap-scope', String(gap),
@@ -1260,7 +1293,7 @@ export function runNormalizeCommand(argv) {
         '--impact', String(bs.impact),
       ]);
     }
-    runFactCheck(['ledger', 'stamp', indexPath, '--strict-files']);
+    await runFactCheck(['ledger', 'stamp', indexPath, '--strict-files']);
   }
 
   return {
@@ -1279,6 +1312,7 @@ export function runNormalizeCommand(argv) {
       manifest: manifestPath,
       source_index: indexPath,
       registered_sources: batchItems.length + (qualiHandoffReceipt ? 1 : 0),
+      ...(warnings.length > 0 ? { warnings } : {}),
       ...(qualiHandoffReceipt ? { quali_handoff: qualiHandoffReceipt } : {}),
     }, null, 2),
   };

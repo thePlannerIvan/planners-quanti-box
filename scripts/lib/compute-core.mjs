@@ -221,6 +221,27 @@ export function verifyComputationTrace(runDir, resultsPath) {
         : `dataset-manifest.json 已漂移（trace=${trace.dataset_manifest_sha256}，当前=${bindings.dataset_manifest_sha256}）`,
     );
   }
+  if (bindings.plan_sha256) {
+    const tracePlanSha = trace.plan_sha256 ?? null;
+    const inputPlanSha = doc.input?.plan_sha256 ?? null;
+    const planMatches = tracePlanSha === bindings.plan_sha256
+      && (inputPlanSha === null || inputPlanSha === bindings.plan_sha256);
+    record(
+      'plan_hash_mismatch',
+      planMatches,
+      planMatches
+        ? 'plan_sha256 verified'
+        : tracePlanSha
+          ? `plan.json 已漂移（trace=${tracePlanSha}，当前=${bindings.plan_sha256}）`
+          : `run-dir 存在 plan.json，但 computation_trace 缺少 plan_sha256 绑定（请重新执行 quanti.mjs compute）`,
+    );
+  } else if (trace.plan_sha256) {
+    record(
+      'plan_hash_mismatch',
+      false,
+      `computation_trace 绑定了 plan_sha256=${trace.plan_sha256}，但当前 run-dir 缺少 plan.json`,
+    );
+  }
 
   return {
     valid: errors.length === 0,
@@ -296,10 +317,11 @@ export function runComputeCommand(argv) {
     ...extraArgs,
   ].join(' ');
 
-  // Remove stale output before running so we never mistake an old file for fresh output
-  const hadPrevious = fs.existsSync(absOut);
-  const prevMtimeMs = hadPrevious ? fs.statSync(absOut).mtimeMs : 0;
+  // Unconditionally remove any stale output BEFORE running so an empty/no-op script can NEVER re-stamp old results
   fs.mkdirSync(path.dirname(absOut), { recursive: true });
+  if (fs.existsSync(absOut)) {
+    fs.rmSync(absOut, { force: true });
+  }
 
   const env = {
     ...process.env,
@@ -331,8 +353,8 @@ export function runComputeCommand(argv) {
   }
 
   let emitted;
-  const wroteFreshFile = fs.existsSync(absOut) && (!hadPrevious || fs.statSync(absOut).mtimeMs >= prevMtimeMs);
-  if (wroteFreshFile && fs.statSync(absOut).size > 0) {
+  const wroteFreshFile = fs.existsSync(absOut) && fs.statSync(absOut).size > 0;
+  if (wroteFreshFile) {
     try {
       emitted = JSON.parse(fs.readFileSync(absOut, 'utf8'));
     } catch (err) {
@@ -375,6 +397,13 @@ export function runComputeCommand(argv) {
     );
   }
 
+  if (bindings.plan_sha256 && emitted.input?.plan_sha256 && emitted.input.plan_sha256 !== bindings.plan_sha256) {
+    cliFail(
+      `脚本输出的 plan_sha256 (${emitted.input.plan_sha256}) 与 run-dir plan.json (${bindings.plan_sha256}) 不一致`,
+      1,
+    );
+  }
+
   const stampedInput = {
     data_snapshot_sha256: dataSnapshotSha,
     dataset_manifest_sha256: manifestSha,
@@ -406,7 +435,7 @@ export function runComputeCommand(argv) {
   const guardrailErrors = validateResultsGuardrails(doc);
   if (guardrailErrors.length > 0) {
     // Clean up invalid raw file written by script so broken artifact isn't mistaken as stamped
-    if (!hadPrevious && fs.existsSync(absOut)) fs.rmSync(absOut, { force: true });
+    if (fs.existsSync(absOut)) fs.rmSync(absOut, { force: true });
     cliFail(`计算结果未通过契约门禁：\n- ${guardrailErrors.join('\n- ')}`, 1);
   }
 

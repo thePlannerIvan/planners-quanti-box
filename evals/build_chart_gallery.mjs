@@ -17,15 +17,224 @@ const QUANTI_CLI = path.resolve(HERE, '..', 'scripts', 'quanti.mjs');
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 
 const HELP = `用法：
-  node evals/build_chart_gallery.mjs --out <OUTPUT_DIR> [--smoke]
+  node evals/build_chart_gallery.mjs --out <OUTPUT_DIR> [--smoke] [--include-edge-cases]
 
 选项：
-  --out <dir>   输出目录（存放 plan/results/report-spec 及编译后的 HTML/MD 与截图）
-  --smoke       渲染后自动调用 quanti.mjs visual-smoke --per-chart 输出全部 PNG
-  --help, -h    显示帮助
+  --out <dir>           输出目录（存放 plan/results/report-spec 及编译后的 HTML/MD 与截图）
+  --smoke               渲染后自动调用 quanti.mjs visual-smoke --per-chart 输出全部 PNG
+  --include-edge-cases  额外追加 7 张盲区边界图（负值条形、横向/竖向负值分组柱、负值双轴组合、非单调漏斗、同尺寸双热力图）
+  --help, -h            显示帮助
 `;
 
-function buildGalleryDataset() {
+function buildEdgeCaseChartDefs() {
+  return [
+    {
+      section: 'edgeCases',
+      view_id: 'e01-bar-negative',
+      type: 'bar',
+      kicker: 'EDGE 01 · BAR WITH NEGATIVES',
+      title: '私域复购正向拉升居首，大促跨店满减与低价团购显著拖累净贡献',
+      subtitle: '各渠道净贡献变动（百分点，覆盖正负双向值域）',
+      reading_guide: { focus: '先看零轴左侧负向拖累项与右侧正向标杆。', comparison: '以零轴为基准比较六个渠道的净贡献方向与幅度。', signal: '大促满减负向拖累最深，须校验负值标签不压盖类目名。' },
+      format: 'percent',
+      input_scale: 'percent',
+      digits: 1,
+      source: '边界验收样例 · 渠道核算表',
+      denominator: '六个核心销售渠道',
+      data: [
+        { label: '私域老客复购', value: 16.8, highlight: true },
+        { label: '小红书口碑搜索', value: 12.4 },
+        { label: '抖音品牌自播', value: 8.2 },
+        { label: '线下快闪体验店', value: 3.4 },
+        { label: '达人低价团购', value: -9.5 },
+        { label: '大促跨店满减', value: -18.4 },
+      ],
+    },
+    {
+      section: 'edgeCases',
+      view_id: 'e02-grouped-bar-horizontal',
+      type: 'grouped-bar',
+      orientation: 'horizontal',
+      kicker: 'EDGE 02 · HORIZONTAL GROUPED BAR',
+      title: '经典便携装在横向分组对比中双季领跑，低价尝鲜包持续负增长',
+      subtitle: '三条产品线双季同比增速横向分组对照（%）',
+      reading_guide: { focus: '先看每组内两条横向子柱相对零轴的方向。', comparison: '组内比较两季变化，组间比较核心款与低价款分化。', signal: '横向分组柱需在正负双向区间维持清晰标签与零轴边界。' },
+      format: 'percent',
+      input_scale: 'percent',
+      digits: 1,
+      highlight_series: '第三季同比',
+      source: '边界验收样例 · 季度销售明细',
+      denominator: '三条核心产品线',
+      data: [
+        {
+          label: '经典便携装',
+          values: [
+            { series: '第二季同比', value: 18.4 },
+            { series: '第三季同比', value: 26.2 },
+          ],
+        },
+        {
+          label: '冷萃风味盒',
+          values: [
+            { series: '第二季同比', value: 12.1 },
+            { series: '第三季同比', value: 14.8 },
+          ],
+        },
+        {
+          label: '低价尝鲜包',
+          values: [
+            { series: '第二季同比', value: -4.2 },
+            { series: '第三季同比', value: -14.5 },
+          ],
+        },
+      ],
+    },
+    {
+      section: 'edgeCases',
+      view_id: 'e03-grouped-bar-vertical-negative',
+      type: 'grouped-bar',
+      kicker: 'EDGE 03 · VERTICAL NEGATIVE GROUPED BAR',
+      title: '竖向分组柱中联名礼盒与低价尝鲜包转负，检验零轴上下双向绘制',
+      subtitle: '四大产品线双季销售额同比增速竖向分组对比（%）',
+      reading_guide: { focus: '先看零轴以下负增长柱体是否严格从零轴向下延伸。', comparison: '逐组对照两季增速的正负翻转。', signal: '联名礼盒由正转负，低价尝鲜包跌幅扩大。' },
+      format: 'percent',
+      input_scale: 'percent',
+      digits: 1,
+      highlight_series: '第三季同比',
+      y_label: '同比增速',
+      source: '边界验收样例 · 季度 SKU 明细',
+      denominator: '四大产品线季度净销售额',
+      data: [
+        {
+          label: '经典便携装',
+          values: [
+            { series: '第二季同比', value: 18.4 },
+            { series: '第三季同比', value: 26.2 },
+          ],
+        },
+        {
+          label: '冷萃风味盒',
+          values: [
+            { series: '第二季同比', value: 12.1 },
+            { series: '第三季同比', value: 14.8 },
+          ],
+        },
+        {
+          label: '联名礼盒',
+          values: [
+            { series: '第二季同比', value: 9.6 },
+            { series: '第三季同比', value: -6.4 },
+          ],
+        },
+        {
+          label: '低价尝鲜包',
+          values: [
+            { series: '第二季同比', value: -4.2 },
+            { series: '第三季同比', value: -14.5 },
+          ],
+        },
+      ],
+    },
+    {
+      section: 'edgeCases',
+      view_id: 'e04-combo-bar-line-negative',
+      type: 'combo-bar-line',
+      kicker: 'EDGE 04 · COMBO BAR-LINE WITH NEGATIVE BARS',
+      title: '促销期净现金流转负并同步拖累复购率，随后两月企稳回升',
+      subtitle: '月度净现金贡献（左轴柱，含负值）与复购率（右轴线）双轴对照',
+      reading_guide: { focus: '先看负值柱体相对左轴零线的位置与右轴折线拐点。', comparison: '对照现金流转负月份与复购率低谷的同步性。', signal: '四月现金流与复购率双双触底后反弹。' },
+      bar_label: '月度净贡献（万）',
+      line_label: '月度复购率',
+      bar_format: 'number',
+      bar_unit: '万',
+      bar_digits: 0,
+      line_format: 'percent',
+      line_input_scale: 'fraction',
+      line_digits: 1,
+      source: '边界验收样例 · 月度损益与留存表',
+      denominator: '半年度连续经营月度样本',
+      data: [
+        { label: '1月', bar: 180, line: 0.42 },
+        { label: '2月', bar: 120, line: 0.44 },
+        { label: '3月', bar: -65, line: 0.39 },
+        { label: '4月', bar: -140, line: 0.36, highlight: true },
+        { label: '5月', bar: 95, line: 0.46 },
+        { label: '6月', bar: 210, line: 0.51 },
+      ],
+    },
+    {
+      section: 'edgeCases',
+      view_id: 'e05-funnel-non-monotonic',
+      type: 'funnel',
+      kicker: 'EDGE 05 · NON-MONOTONIC FUNNEL',
+      title: '多入口回流使商详访问高于首屏曝光，检验非单调漏斗渲染与同源口径',
+      subtitle: '跨入口种草至成交四阶段非单调转化漏斗',
+      reading_guide: { focus: '先看第二阶段超过首阶段时的条宽与右侧转化标注。', comparison: '逐层对比各阶段规模及相对首阶段的占比。', signal: '非单调漏斗须保持 SVG 与 Markdown 数据表口径一致。' },
+      format: 'compact',
+      digits: 1,
+      source: '边界验收样例 · 多入口归因表',
+      denominator: '跨入口活动期独立访问人群',
+      data: [
+        { label: '首屏内容曝光', value: 100000 },
+        { label: '商详页总访问', value: 128000, highlight: true },
+        { label: '商品加购人数', value: 42000 },
+        { label: '最终支付成交', value: 16800 },
+      ],
+    },
+    {
+      section: 'edgeCases',
+      view_id: 'e06-heatmap-dup-a',
+      type: 'heatmap',
+      kicker: 'EDGE 06 · DUPLICATE-DIM HEATMAP A',
+      title: '同报告第一张同尺寸热力矩阵：渠道 × 城市线级转化表现',
+      subtitle: '三行三列矩阵甲（检验同尺寸多热力图渐变标识唯一性）',
+      reading_guide: { focus: '先看右上角渐变色条与高值单元格对比。', comparison: '横向比较三类城市，纵向比较三类渠道。', signal: '与下一张同尺寸热力图共存时不可发生渐变标识冲突。' },
+      format: 'percent',
+      input_scale: 'fraction',
+      digits: 1,
+      source: '边界验收样例 · 矩阵甲',
+      denominator: '各渠道 × 城市线级样本',
+      data: [
+        { row: '直营旗舰', column: '一线', value: 0.162, n: 240 },
+        { row: '直营旗舰', column: '新一线', value: 0.134, n: 210 },
+        { row: '直营旗舰', column: '二线', value: 0.098, n: 150 },
+        { row: '垂类合作', column: '一线', value: 0.118, n: 190 },
+        { row: '垂类合作', column: '新一线', value: 0.105, n: 175 },
+        { row: '垂类合作', column: '二线', value: 0.082, n: 120 },
+        { row: '综合平台', column: '一线', value: 0.074, n: 260 },
+        { row: '综合平台', column: '新一线', value: 0.068, n: 230 },
+        { row: '综合平台', column: '二线', value: 0.051, n: 140 },
+      ],
+    },
+    {
+      section: 'edgeCases',
+      view_id: 'e07-heatmap-dup-b',
+      type: 'heatmap',
+      kicker: 'EDGE 07 · DUPLICATE-DIM HEATMAP B',
+      title: '同报告第二张同尺寸热力矩阵：品类 × 价格带复购表现',
+      subtitle: '三行三列矩阵乙（与矩阵甲尺寸完全相同）',
+      reading_guide: { focus: '先看色阶图例与高复购单元格。', comparison: '在同文档中与矩阵甲并存以验证独立渐变标识。', signal: '两张同尺寸热力图须拥有互不碰撞的 SVG 内部标识。' },
+      format: 'percent',
+      input_scale: 'fraction',
+      digits: 1,
+      source: '边界验收样例 · 矩阵乙',
+      denominator: '各品类 × 价格带复购样本',
+      data: [
+        { row: '竞速跑鞋', column: '高价带', value: 0.482, n: 180 },
+        { row: '竞速跑鞋', column: '中价带', value: 0.415, n: 220 },
+        { row: '竞速跑鞋', column: '入门带', value: 0.296, n: 110 },
+        { row: '缓震训练', column: '高价带', value: 0.394, n: 160 },
+        { row: '缓震训练', column: '中价带', value: 0.368, n: 280 },
+        { row: '缓震训练', column: '入门带', value: 0.252, n: 195 },
+        { row: '轻户外', column: '高价带', value: 0.341, n: 140 },
+        { row: '轻户外', column: '中价带', value: 0.312, n: 205 },
+        { row: '轻户外', column: '入门带', value: 0.218, n: 170 },
+      ],
+    },
+  ];
+}
+
+function buildGalleryDataset({ includeEdgeCases = false } = {}) {
   const snapshotSha = sha256('quanti-box-22-chart-editorial-gallery-v3');
   const profile = {
     schema_version: '2.0',
@@ -49,7 +258,7 @@ function buildGalleryDataset() {
       kicker: '01 · BAR',
       title: '一线旗舰直营渠道单店月均营收领先行业基准近五成',
       subtitle: '2026年Q1各销售渠道单店月均营收对比（元）',
-      reading_guide: { focus: '先看顶部深钢蓝直营旗舰柱长。', comparison: '以虚线行业基准为参照比较五类渠道。', signal: '仅直营旗舰与专业户外店越过基准线。' },
+      reading_guide: { focus: '先看顶部纯黑直营旗舰柱长与深朱红直标值。', comparison: '以虚线行业基准为参照比较五类渠道。', signal: '仅直营旗舰与专业户外店越过基准线。' },
       benchmark: 350000,
       benchmark_label: '行业基准 35万',
       format: 'compact',
@@ -72,7 +281,7 @@ function buildGalleryDataset() {
       kicker: '02 · DIVERGING BAR',
       title: '专业竞速与高客单复购显著正增长，大促拉新客群留存大幅回落',
       subtitle: '2026Q1 对比 2025Q1 各客群复购率同比变动（百分点）',
-      reading_guide: { focus: '先看零轴两侧深蓝正向与砖红负向偏离。', comparison: '以零轴为无变化基线比较六类客群。', signal: '大促首单客群跌幅最大，拖累整体均值。' },
+      reading_guide: { focus: '先看零轴两侧纯黑正向与深朱红负向偏离。', comparison: '以零轴为无变化基线比较六类客群。', signal: '大促首单客群跌幅最大，拖累整体均值。' },
       format: 'percent',
       input_scale: 'percent',
       digits: 1,
@@ -94,7 +303,7 @@ function buildGalleryDataset() {
       kicker: '03 · CLEVELAND DOT',
       title: '专业实测与长距离配速评测的互动转化率显著高于静态棚拍',
       subtitle: '各内容题材单篇笔记点击转化率（CTR）对比',
-      reading_guide: { focus: '先看顶部深钢蓝圆点位置。', comparison: '与虚线品类均值 8.0% 对比各项落点。', signal: '实测类题材转化率达到棚拍图集的 3 倍以上。' },
+      reading_guide: { focus: '先看顶部深朱红焦点圆点位置。', comparison: '与虚线品类均值 8.0% 对比各项落点。', signal: '实测类题材转化率达到棚拍图集的 3 倍以上。' },
       benchmark: 0.08,
       benchmark_label: '品类均值 8%',
       format: 'percent',
@@ -117,7 +326,7 @@ function buildGalleryDataset() {
       kicker: '04 · LINE WITH BAND & EVENTS',
       title: '3 月会员体系改版后次月留存率中枢抬升约 8 个百分点',
       subtitle: '月度核心客群次月留存率及 95% Bootstrap 置信带（纵轴非零起）',
-      reading_guide: { focus: '先看 3 月改版事件竖线与深钢蓝高亮点。', comparison: '观察改版前后水平差及置信带是否重叠。', signal: '改版后留存中枢上移，但 6 月仍属统计未完整期。' },
+      reading_guide: { focus: '先看 3 月改版事件竖线与深朱红高亮点。', comparison: '观察改版前后水平差及置信带是否重叠。', signal: '改版后留存中枢上移，但 6 月仍属统计未完整期。' },
       zero_baseline: false,
       format: 'percent',
       input_scale: 'fraction',
@@ -144,7 +353,7 @@ function buildGalleryDataset() {
       kicker: '05 · SCATTER + TRENDLINE',
       title: '单篇投放花费与转化率呈轻微负相关，腰部垂类达人性价比更优',
       subtitle: '各达人层级单篇刊例价（元）与点击转化率（%）散点分布',
-      reading_guide: { focus: '先看左上方深钢蓝低花费高转化节点。', comparison: '沿横轴花费上升方向对比各点相对趋势线的位置。', signal: '高价头部博主转化率并未随花费同步抬升。' },
+      reading_guide: { focus: '先看左上方深朱红低花费高转化节点。', comparison: '沿横轴花费上升方向对比各点相对趋势线的位置。', signal: '高价头部博主转化率并未随花费同步抬升。' },
       x_label: '单篇投放花费（元）',
       y_label: '点击转化率',
       x_format: 'currency',
@@ -176,7 +385,7 @@ function buildGalleryDataset() {
       kicker: '06 · DUMBBELL',
       title: '详情页改版后高端竞速鞋加购率提升 9.5 个百分点，入门款小幅回落',
       subtitle: '商品详情页改版前后各产品线加购转化率对比',
-      reading_guide: { focus: '先看实心深钢蓝终点相对空心起点的位移方向。', comparison: '在同一横轴上对比四条产品线的改版前后差值。', signal: '高端竞速与专业缓震显著右移，入门款左移。' },
+      reading_guide: { focus: '先看实心深朱红终点相对空心起点的位移方向。', comparison: '在同一横轴上对比四条产品线的改版前后差值。', signal: '高端竞速与专业缓震显著右移，入门款左移。' },
       start_label: '改版前（Q4）',
       end_label: '改版后（Q1）',
       format: 'percent',
@@ -198,7 +407,7 @@ function buildGalleryDataset() {
       kicker: '07 · SLOPEGRAPH',
       title: '直营旗舰与专业户外份额抬升，综合分销渠道同比收缩 5.4 个百分点',
       subtitle: '2025 Q4 至 2026 Q1 各渠道销售额占比位次与斜率变化',
-      reading_guide: { focus: '先看深钢蓝上扬斜线与砖红下行斜线。', comparison: '对照左列 2025 Q4 与右列 2026 Q1 占比及差值。', signal: '直营与户外双双攀升，综合平台分销明显下滑。' },
+      reading_guide: { focus: '先看纯黑上扬斜线与深朱红下行斜线。', comparison: '对照左列 2025 Q4 与右列 2026 Q1 占比及差值。', signal: '直营与户外双双攀升，综合平台分销明显下滑。' },
       start_label: '2025 Q4',
       end_label: '2026 Q1',
       format: 'percent',
@@ -220,7 +429,7 @@ function buildGalleryDataset() {
       kicker: '08 · STACKED BAR',
       title: '华东大区内容总规模领先，专业实测与场景种草贡献超六成体量',
       subtitle: '各大区六类内容题材互动总量构成（次）',
-      reading_guide: { focus: '先看柱端总和与最左侧深钢蓝专业实测段长度。', comparison: '横向比较三大区的总规模及深浅分段构成。', signal: '华东总量高且专业实测占比更厚，华北偏薄。' },
+      reading_guide: { focus: '先看柱端总和与最左侧纯黑专业实测段长度。', comparison: '横向比较三大区的总规模及深浅分段构成。', signal: '华东总量高且专业实测占比更厚，华北偏薄。' },
       format: 'compact',
       digits: 1,
       source: '区域社媒内容库',
@@ -268,7 +477,7 @@ function buildGalleryDataset() {
       kicker: '09 · 100% STACKED BAR',
       title: '品牌 A 六成以上内容聚焦专业功能，竞品 B 与 C 明显偏向穿搭与促销',
       subtitle: '三个品牌内容结构 100% 占比拆解',
-      reading_guide: { focus: '先看左端深钢蓝“专业功能”段落宽度差异。', comparison: '在同一 0–100% 尺度下对比三品牌内容重心。', signal: '品牌 A 的专业心智占比超出竞品 B 近 40 个百分点。' },
+      reading_guide: { focus: '先看左端纯黑“专业功能”段落宽度差异。', comparison: '在同一 0–100% 尺度下对比三品牌内容重心。', signal: '品牌 A 的专业心智占比超出竞品 B 近 40 个百分点。' },
       source: '竞品公开笔记抽样表',
       denominator: '每品牌各 200 篇规范样本',
       data: [
@@ -284,7 +493,7 @@ function buildGalleryDataset() {
       kicker: '10 · HEATMAP WITH DENOMINATORS',
       title: '专业实测在一线与新一线城市转化最高，且样本基数最充足',
       subtitle: '内容题材 × 城市线级点击转化率矩阵（含单元格样本量 n）',
-      reading_guide: { focus: '先看左上角最深钢蓝单元格及下方 n 值。', comparison: '同时横向跨城市、纵向跨题材对照色阶与分母。', signal: '高转化集中在一线/新一线专业实测，低线级小样本需谨慎外推。' },
+      reading_guide: { focus: '先看左上角最深炭墨单元格及下方 n 值。', comparison: '同时横向跨城市、纵向跨题材对照色阶与分母。', signal: '高转化集中在一线/新一线专业实测，低线级小样本需谨慎外推。' },
       format: 'percent',
       input_scale: 'fraction',
       digits: 1,
@@ -316,7 +525,7 @@ function buildGalleryDataset() {
       kicker: '11 · HISTOGRAM (PRE-BINNED)',
       title: '单篇互动分布显著右偏，超过七成笔记集中在 500 次互动以下',
       subtitle: '1,840 篇笔记单篇总互动量预分箱频数分布',
-      reading_guide: { focus: '先看深钢蓝众数区间 100–500。', comparison: '对比左侧主体区间与右侧 2k+ 长尾柱高。', signal: '极端高互动占比极小，不可用简单均值代表常态表现。' },
+      reading_guide: { focus: '先看纯黑众数区间 100–500。', comparison: '对比左侧主体区间与右侧 2k+ 长尾柱高。', signal: '极端高互动占比极小，不可用简单均值代表常态表现。' },
       x_label: '单篇互动量区间（次）',
       y_label: '笔记篇数',
       digits: 0,
@@ -405,7 +614,7 @@ function buildGalleryDataset() {
       kicker: '15 · STRIP + GROUP MEDIAN',
       title: '专业跑者社群内部互动分布更集中，中位数高出泛生活组近一倍',
       subtitle: '各内容创作者分组单篇互动量原始散点与组内中位竖线',
-      reading_guide: { focus: '先看每组深钢蓝加粗中位竖线及右侧中位数。', comparison: '观察同组内散点离散范围与极端高值位置。', signal: '泛生活达人组仅靠少数极值点拉高均值，常态表现明显偏低。' },
+      reading_guide: { focus: '先看每组深朱红加粗中位竖线及右侧中位数。', comparison: '观察同组内散点离散范围与极端高值位置。', signal: '泛生活达人组仅靠少数极值点拉高均值，常态表现明显偏低。' },
       format: 'number',
       unit: '次',
       digits: 0,
@@ -441,7 +650,7 @@ function buildGalleryDataset() {
       kicker: '16 · SMALL MULTIPLE GRID',
       title: '华东与华南转化率持续爬升且显著跑赢全国同侪，东北与西北承压',
       subtitle: '六大区 1–6 月点击转化率多面板小多图（共享纵轴 + 浅灰同侪幽灵参照线）',
-      reading_guide: { focus: '先看左上华东大区深钢蓝主线及期末直标值。', comparison: '借助面板内浅灰同侪参照线与共享纵轴直接横向比对六区。', signal: '华东全程居于所有幽灵线顶部，东北与西北落在底部区间。' },
+      reading_guide: { focus: '先看左上华东大区深朱红焦点主线及期末直标值。', comparison: '借助面板内浅灰同侪参照线与共享纵轴直接横向比对六区。', signal: '华东全程居于所有幽灵线顶部，东北与西北落在底部区间。' },
       format: 'percent',
       input_scale: 'fraction',
       digits: 1,
@@ -463,7 +672,7 @@ function buildGalleryDataset() {
       kicker: '17 · BUBBLE CHART',
       title: '碳板竞速与越野徒步效率与收藏双高，但内容供给规模偏薄',
       subtitle: '各细分品类单篇平均互动（X）× 收藏转化比（Y）× 笔记篇数（气泡大小）',
-      reading_guide: { focus: '先看右上方深钢蓝气泡及右上角气泡面积图例。', comparison: '同时比对横轴互动量、纵轴收藏比与气泡面积代表的供给量。', signal: '通勤穿搭供给最大但效率最低，碳板竞速供给稀缺却表现最佳。' },
+      reading_guide: { focus: '先看右上方深朱红焦点气泡及右上角气泡面积图例。', comparison: '同时比对横轴互动量、纵轴收藏比与气泡面积代表的供给量。', signal: '通勤穿搭供给最大但效率最低，碳板竞速供给稀缺却表现最佳。' },
       x_label: '单篇平均互动量',
       y_label: '收藏转化比',
       size_label: '笔记篇数',
@@ -520,7 +729,7 @@ function buildGalleryDataset() {
       kicker: '19 · WATERFALL BRIDGE',
       title: '竞速新品增量与直营毛利抬升完全对冲投放上涨，净利增加 114 万元',
       subtitle: '2025 至 2026 年度营业利润桥接贡献拆解（元）',
-      reading_guide: { focus: '先看深钢蓝正向增量柱与砖红负向损耗柱的净差。', comparison: '沿虚线桥接轨迹从左侧基期追踪至右侧期末总计。', signal: '产品升级带来 +277 万正向贡献，净抵消 -163 万成本压力。' },
+      reading_guide: { focus: '先看纯黑正向增量柱与深朱红负向损耗柱的净差。', comparison: '沿虚线桥接轨迹从左侧基期追踪至右侧期末总计。', signal: '产品升级带来 +277 万正向贡献，净抵消 -163 万成本压力。' },
       format: 'compact',
       unit: '元',
       digits: 1,
@@ -563,7 +772,7 @@ function buildGalleryDataset() {
       kicker: '21 · COMBO BAR + LINE',
       title: '4–5 月放量铺帖后点击转化率反而回落，6 月缩量精选后效率回升',
       subtitle: '1–6 月笔记发帖规模（左轴柱）与平均点击转化率（右轴线）双轴对照',
-      reading_guide: { focus: '先看深钢蓝折线在 3 月见顶后于 4–5 月放量期下行。', comparison: '对照灰色柱高代表的发帖放量与折线代表的单篇转化效率。', signal: '单纯扩量稀释单篇效率，需控制发帖质量门槛。' },
+      reading_guide: { focus: '先看实黑折线在 3 月深朱红高点后于 4–5 月放量期下行。', comparison: '对照石灰柱高代表的发帖放量与折线代表的单篇转化效率。', signal: '单纯扩量稀释单篇效率，需控制发帖质量门槛。' },
       bar_label: '月度发帖量（篇）',
       line_label: '平均点击转化率',
       bar_format: 'number',
@@ -590,7 +799,7 @@ function buildGalleryDataset() {
       kicker: '22 · GROUPED BAR',
       title: '专业竞速线在四大区毛利率均领先基础线 20 个百分点以上',
       subtitle: '四大销售区域 × 三条产品线毛利率分组对照（%）',
-      reading_guide: { focus: '先看每组最左侧深钢蓝专业竞速线柱高。', comparison: '组内比较三条产品线毛利差，组间比较区域稳定性。', signal: '专业竞速线在所有大区均稳居 58% 以上高毛利带。' },
+      reading_guide: { focus: '先看每组最左侧纯黑专业竞速线柱高。', comparison: '组内比较三条产品线毛利差，组间比较区域稳定性。', signal: '专业竞速线在所有大区均稳居 58% 以上高毛利带。' },
       format: 'percent',
       input_scale: 'percent',
       digits: 1,
@@ -634,6 +843,9 @@ function buildGalleryDataset() {
       ],
     },
   ];
+  if (includeEdgeCases) {
+    chartDefs.push(...buildEdgeCaseChartDefs());
+  }
 
   const plan = {
     schema_version: '1.0',
@@ -678,7 +890,7 @@ function buildGalleryDataset() {
       transformation_version: 'gallery-v3.1',
     },
     results: {
-      'chart-count': { contract_id: 'gallery-metric', kind: 'scalar', value: 22 },
+      'chart-count': { contract_id: 'gallery-metric', kind: 'scalar', value: chartDefs.length },
       'flagship-rev': { contract_id: 'gallery-metric', kind: 'scalar', value: 524000 },
       'retention-peak': { contract_id: 'gallery-metric', kind: 'scalar', value: 0.741 },
       'profit-lift': { contract_id: 'gallery-metric', kind: 'scalar', value: 1140000 },
@@ -691,6 +903,7 @@ function buildGalleryDataset() {
     distribution: [],
     multi: [],
     consulting: [],
+    edgeCases: [],
   };
 
   for (const def of chartDefs) {
@@ -712,11 +925,11 @@ function buildGalleryDataset() {
     schema_version: '3.1',
     context_id: 'editorial-chart-gallery-22',
     title: '定量决策分析 · 全量 22 种出版级图表图鉴',
-    subtitle: 'FT / Economist Editorial Data-Viz 视觉系统与五条硬工艺底线全量实测。',
+    subtitle: '瑞士国际主义出版风（Swiss Editorial）统一视觉家族与五条硬工艺底线全量实测。',
     tier: 'quick',
     confirmation_scope: plan.confirmation_scope,
     meta: {
-      '视觉体系': 'FT / Economist Editorial Data-Viz',
+      '视觉体系': '瑞士国际主义出版风（Swiss Editorial）',
       '覆盖范围': '全量 22 种内联 SVG 图表',
       '样例口径': '模拟运动品牌商业运营数据',
       '编译引擎': 'planners-quanti-box v3',
@@ -743,7 +956,7 @@ function buildGalleryDataset() {
         type: 'fact',
         robustness_status: 'verified',
         title: '结构构成与交叉矩阵完整支持自动折行图例与分母标注',
-        text: '堆叠条形、全比例堆叠与热力矩阵全部采用单色钢蓝阶，并在高对比单元格上自动切换反白字色。',
+        text: '堆叠条形、全比例堆叠与热力矩阵全部采用炭墨至石灰单色阶，并在高对比单元格上自动切换反白字色。',
         result_refs: ['chart-count'],
         source: '图鉴模拟内容库',
         limitations: ['细小分段自动隐藏内部文字避免溢出'],
@@ -785,7 +998,7 @@ function buildGalleryDataset() {
         title: '全部 {{metric:chart-count}} 定量咨询图表统一收敛至出版级编辑视觉体系，零装饰噪声且图形事实与数据逐点对齐',
         fact_refs: ['f-comparison', 'f-consulting'],
         result_refs: ['chart-count', 'flagship-rev', 'retention-peak', 'profit-lift'],
-        interpretation: '以单点深钢蓝焦点、发丝网格、直接标注和等宽数字替代高饱和色块与装饰竖线，使决策者在三秒内锁定关键对比。',
+        interpretation: '以纯黑强字阶、极淡发丝网格、直接标注和唯一印刷深朱红焦点替代高饱和色块与装饰圆角套框，使决策者在三秒内锁定关键对比。',
         decision_change: '后续所有定量交付统一由本编译器单源输出 HTML 与完整 Markdown，禁止手工拼接或退回旧壳样式。',
         counterevidence: ['极高类别数或超长多语言混合标签在极窄移动端仍可能触发折行省略，需要按需切分附录表格。'],
         limitation: '本图鉴数据为结构化验收样例，仅证明图表视觉与单源编译能力，不用于真实企业经营决策。',
@@ -916,12 +1129,22 @@ function buildGalleryDataset() {
         fact_refs: ['f-consulting'],
         charts: sectionBuckets.consulting,
       },
+      ...(includeEdgeCases
+        ? [{
+            id: 'sec-edge-cases',
+            judgment_id: 'j-consulting',
+            nav: 'E1–E7 视觉盲区边界',
+            lede: '覆盖负值条形、横向与竖向负值分组柱、负值双轴组合、非单调漏斗与同尺寸双热力图六类边界压力测试。',
+            fact_refs: ['f-consulting'],
+            charts: sectionBuckets.edgeCases,
+          }]
+        : []),
     ],
     methodology: [
       {
         title: '视觉体系与硬工艺校验说明',
         content: [
-          '采用 FT / Economist Editorial Data-Viz 五组领词：High Data-Ink Ratio、Monochrome-plus-One Focal Accent、Direct Labeling、Whisper Axes & Hairline Grid、Tabular Typographic Hierarchy。',
+          '采用瑞士国际主义出版风（Swiss Editorial）统一视觉家族：极浅纸白画布、零圆角图板、极淡发丝网格、纯黑强字阶与 0 轴基准，配唯一印刷深朱红（#B8321A）单点焦点。',
           '所有 SVG 图表由单一确定性编译器生成，内置中文宽度动态留白、两行折行、确定性防碰撞与轴压扁熔断。',
         ],
       },
@@ -929,12 +1152,12 @@ function buildGalleryDataset() {
     next_steps: ['在无头 Chromium 中逐张导出全部 {{metric:chart-count}} 图鉴 PNG 并完成视觉逐张验收。'],
   };
 
-  return { profile, plan, planText, results, spec };
+  return { profile, plan, planText, results, spec, chartCount: chartDefs.length };
 }
 
 function main(argv) {
   const parsed = parseStrictArgs(argv, {
-    booleans: ['--smoke'],
+    booleans: ['--smoke', '--include-edge-cases'],
     values: ['--out'],
   });
   if (parsed.help) {
@@ -947,7 +1170,8 @@ function main(argv) {
   const outDir = path.resolve(outArg);
   fs.mkdirSync(outDir, { recursive: true });
 
-  const { profile, planText, results, spec } = buildGalleryDataset();
+  const includeEdgeCases = Boolean(parsed.flags['--include-edge-cases']);
+  const { profile, planText, results, spec, chartCount } = buildGalleryDataset({ includeEdgeCases });
   fs.writeFileSync(path.join(outDir, 'data-profile.json'), `${JSON.stringify(profile, null, 2)}\n`, 'utf8');
   fs.writeFileSync(path.join(outDir, 'plan.json'), planText, 'utf8');
   fs.writeFileSync(path.join(outDir, 'analysis-results.json'), `${JSON.stringify(results, null, 2)}\n`, 'utf8');
@@ -980,7 +1204,8 @@ function main(argv) {
     out_dir: outDir,
     html: path.join(outDir, 'analysis-report.html'),
     markdown: path.join(outDir, 'analysis-report.md'),
-    charts: 22,
+    charts: chartCount,
+    include_edge_cases: includeEdgeCases,
     ...(smokeOut ? { visual_smoke: smokeOut.trim() } : {}),
   }, null, 2));
   return 0;

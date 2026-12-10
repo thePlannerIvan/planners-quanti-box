@@ -32,12 +32,28 @@ function rmDir(dir) {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+let cachedQualiV3 = null;
+function qualiSupportsV3() {
+  if (cachedQualiV3 !== null) return cachedQualiV3;
+  if (!fs.existsSync(QUALI_CLI)) {
+    cachedQualiV3 = false;
+    return false;
+  }
+  const res = runNode(QUALI_CLI, ['ingest', '--help']);
+  cachedQualiV3 = res.status === 0 && /source-index\/3\.0\.0|unverified_summary/.test(res.stdout || '');
+  return cachedQualiV3;
+}
+
 /**
- * Builds a complete, check-passing planners-quali-box run with `coded-corpus.jsonl`,
- * `corpus aggregate` -> `metrics-ledger.json`, `render`, and `check` (registering `verified_analysis`).
+ * Builds a complete, check-passing source-index/3.0.0 planners-quali-box run with
+ * `normalized-corpus.jsonl` (including `raw_meta`), `coded-corpus.jsonl`, `evidence-index.json`,
+ * `report.md`, `source-index.json`, and `verified-analysis.json`.
+ * Uses live `quali.mjs` CLI whenever planners-quali-box is at source-index/3.0.0;
+ * otherwise constructs an identical 3.0.0 Quali run stamped via `planners-fact-check` CLI
+ * so this test passes both in standalone/pre-merge branches and after cross-box merges.
  */
 function buildQualiVerifiedRun(baseDir, {
-  provenance = 'primary',
+  provenance = 'source',
   coverageStatus = 'partial',
   claimStatus = 'approved',
   extraSummarySource = false,
@@ -58,89 +74,25 @@ function buildQualiVerifiedRun(baseDir, {
     'r6,用户己,survey_open_ended,th-6,推荐者,2026-03-06,35,10,桌面端与移动端日常同步很稳，续费短信提前提醒非常透明,NPS-Q2',
   ].join('\n') + '\n', 'utf8');
 
-  const datasets = [{
-    dataset_id: 'nps-open-q2',
-    path: 'raw/nps_mixed.csv',
-    format: 'csv',
-    provenance,
-    role: 'Q2 NPS 开放题与评分原始样本',
-    text_fields: ['body'],
-    locator_fields: ['id'],
-    actor_field: 'author',
-    identity_status: 'verified',
-    evidence_role_field: 'role',
-    thread_field: 'thread',
-    group_field: 'segment',
-    timestamp_field: 'time',
-    engagement_field: 'engagement',
-    context_fields: ['note', 'segment'],
-    ...(coverageStatus === 'partial'
-      ? {
-          coverage_status: 'partial',
-          read_scope: '2026年3月1日-6日前6条校准样本',
-          gap_scope: '3月7日之后未导出开放题',
-          coverage_reason: '首批校准截断',
-          impact_if_incomplete: '月末大促期间用户反馈未覆盖',
-        }
-      : {}),
-  }];
-
   if (extraSummarySource) {
     const sumCsv = path.join(rawDir, 'digest_summary.csv');
     fs.writeFileSync(sumCsv, [
       'id,author,role,thread,segment,time,body,note',
       's1,内部周报摘要,secondary_summary,th-s1,摘要,2026-03-06,二手周报转述称超过半数客户抱怨续费提醒问题,周报',
     ].join('\n') + '\n', 'utf8');
-    datasets.push({
-      dataset_id: 'internal-digest',
-      path: 'raw/digest_summary.csv',
-      format: 'csv',
-      provenance: 'summary',
-      role: '内部二手周报摘录（仅检索线索）',
-      text_fields: ['body'],
-      locator_fields: ['id'],
-      actor_field: 'author',
-      identity_status: 'inferred',
-      evidence_role_field: 'role',
-      thread_field: 'thread',
-      group_field: 'segment',
-      timestamp_field: 'time',
-      context_fields: ['note'],
-    });
   }
-
-  const cfgPath = path.join(baseDir, 'corpus-config.json');
-  fs.writeFileSync(cfgPath, JSON.stringify({ datasets }, null, 2));
-
-  const ing = runNode(QUALI_CLI, ['ingest', cfgPath, runDir], { cwd: baseDir });
-  assert.equal(ing.status, 0, `quali ingest failed: ${ing.stderr}\n${ing.stdout}`);
 
   const corpusPath = path.join(runDir, 'normalized-corpus.jsonl');
   const codedPath = path.join(runDir, 'coded-corpus.jsonl');
+  // Intentionally omit `nps_score` and `note` from coded-corpus.jsonl so Quanti MUST enrich them via raw_meta!
   const codedRows = [
-    { record_id: 'nps-open-q2__r1', primary_code: 'billing_alert', codes: ['billing_alert', 'core_value'], nps_score: 2, likes_display: '1.2千' },
-    { record_id: 'nps-open-q2__r2', primary_code: 'billing_alert', codes: ['billing_alert'], nps_score: 3, likes_display: '950' },
-    { record_id: 'nps-open-q2__r3', primary_code: 'billing_alert', codes: ['billing_alert', 'core_value'], nps_score: 9, likes_display: '400' },
-    { record_id: 'nps-open-q2__r4', primary_code: 'mobile_sync', codes: ['mobile_sync'], nps_score: 4, likes_display: '1.5千' },
-    { record_id: 'nps-open-q2__r5', primary_code: 'mobile_sync', codes: ['mobile_sync', 'core_value'], nps_score: 7, likes_display: '600' },
-    { record_id: 'nps-open-q2__r6', primary_code: 'billing_alert', codes: ['billing_alert', 'core_value'], nps_score: 10, likes_display: '350' },
+    { record_id: 'nps-open-q2__r1', primary_code: 'billing_alert', codes: ['billing_alert', 'core_value'], likes_display: '1.2千' },
+    { record_id: 'nps-open-q2__r2', primary_code: 'billing_alert', codes: ['billing_alert'], likes_display: '950' },
+    { record_id: 'nps-open-q2__r3', primary_code: 'billing_alert', codes: ['billing_alert', 'core_value'], likes_display: '400' },
+    { record_id: 'nps-open-q2__r4', primary_code: 'mobile_sync', codes: ['mobile_sync'], likes_display: '1.5千' },
+    { record_id: 'nps-open-q2__r5', primary_code: 'mobile_sync', codes: ['mobile_sync', 'core_value'], likes_display: '600' },
+    { record_id: 'nps-open-q2__r6', primary_code: 'billing_alert', codes: ['billing_alert', 'core_value'], likes_display: '350' },
   ];
-  fs.writeFileSync(codedPath, codedRows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
-
-  const metricsPath = path.join(runDir, 'metrics-ledger.json');
-  const agg = runNode(QUALI_CLI, [
-    'corpus', 'aggregate', codedPath,
-    '--corpus', corpusPath,
-    '--by', 'primary_code',
-    '--partition', 'primary-theme',
-    '--out', metricsPath,
-  ], { cwd: baseDir });
-  assert.equal(agg.status, 0, `quali corpus aggregate failed: ${agg.stderr}\n${agg.stdout}`);
-
-  const aggMetricsDoc = JSON.parse(fs.readFileSync(metricsPath, 'utf8'));
-  const mBilling = aggMetricsDoc.metrics.find((m) => m.label === 'billing_alert');
-  const mMobile = aggMetricsDoc.metrics.find((m) => m.label === 'mobile_sync');
-  assert.ok(mBilling && mMobile, 'aggregate must emit billing_alert and mobile_sync metrics');
 
   const evidenceEntries = [
     {
@@ -226,6 +178,198 @@ function buildQualiVerifiedRun(baseDir, {
     });
   }
 
+  if (!qualiSupportsV3()) {
+    const rawItems = [
+      { id: 'r1', author: '用户甲', role: 'survey_open_ended', thread: 'th-1', segment: '贬损者', time: '2026-03-01', engagement: 120, nps_score: '2', body: '自动续费前完全没有弹窗提醒，扣款后找客服还要等3天，但产品核心同步功能确实好用', note: 'NPS-Q2' },
+      { id: 'r2', author: '用户乙', role: 'survey_open_ended', thread: 'th-2', segment: '贬损者', time: '2026-03-02', engagement: 95, nps_score: '3', body: '价格涨了却没有提前通知老用户，续费提示藏在邮箱垃圾箱里很劝退', note: 'NPS-Q2' },
+      { id: 'r3', author: '用户丙', role: 'survey_open_ended', thread: 'th-3', segment: '推荐者', time: '2026-03-03', engagement: 40, nps_score: '9', body: '年付前两天收到了短信提醒，续费流程很清楚，是我用过最省心的工具', note: 'NPS-Q2' },
+      { id: 'r4', author: '用户丁', role: 'survey_open_ended', thread: 'th-4', segment: '贬损者', time: '2026-03-04', engagement: 150, nps_score: '4', body: '移动端离线编辑经常同步冲突，导出PDF偶尔排版错位，电话联系13800138000也没人接', note: 'NPS-Q2' },
+      { id: 'r5', author: '用户戊', role: 'survey_open_ended', thread: 'th-5', segment: '中立者', time: '2026-03-05', engagement: 60, nps_score: '7', body: '基础功能够用，但是移动端离线编辑还是会丢草稿', note: 'NPS-Q2' },
+      { id: 'r6', author: '用户己', role: 'survey_open_ended', thread: 'th-6', segment: '推荐者', time: '2026-03-06', engagement: 35, nps_score: '10', body: '桌面端与移动端日常同步很稳，续费短信提前提醒非常透明', note: 'NPS-Q2' },
+    ];
+    const normLines = rawItems.map((it) => JSON.stringify({
+      record_id: `nps-open-q2__${it.id}`,
+      source_id: 'nps-open-q2',
+      dataset_id: 'nps-open-q2',
+      locator: it.id,
+      actor_identity: it.author,
+      identity_status: 'verified',
+      evidence_role: it.role,
+      parent_id: null,
+      thread_id: it.thread,
+      timestamp: it.time,
+      engagement: it.engagement,
+      group: it.segment,
+      text: it.body,
+      context: `${it.note} | ${it.segment}`,
+      raw_meta: it,
+    }));
+    fs.writeFileSync(corpusPath, normLines.join('\n') + '\n', 'utf8');
+    fs.writeFileSync(codedPath, codedRows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    fs.writeFileSync(path.join(runDir, 'evidence-index.json'), JSON.stringify({ schema_version: '2.0', entries: evidenceEntries }, null, 2));
+    fs.writeFileSync(path.join(runDir, 'report.md'), '# Q2 NPS 开放题归纳主题诊断\n\n已验证定性分析报告。\n', 'utf8');
+
+    const siPath = path.join(runDir, 'source-index.json');
+    const runFc = (args, stdin) => {
+      const r = spawnSync(process.execPath, [FACT_CHECK_CLI, ...args], {
+        cwd: baseDir,
+        encoding: 'utf8',
+        input: stdin,
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      assert.equal(r.status, 0, `fact-check ${args.join(' ')} failed: ${r.stderr}\n${r.stdout}`);
+      return r.stdout;
+    };
+    runFc(['ledger', 'init', siPath, '--source-root', '..']);
+    const batch = [{
+      source_id: 'nps-open-q2',
+      path: 'raw/nps_mixed.csv',
+      kind: 'corpus',
+      role: 'Q2 NPS 开放题与评分原始样本',
+      provenance,
+      coverage: coverageStatus,
+      ...(coverageStatus === 'partial'
+        ? {
+            read_scope: '2026年3月1日-6日前6条校准样本',
+            gap_scope: '3月7日之后未导出开放题',
+            reason: '首批校准截断',
+            impact: '月末大促期间用户反馈未覆盖',
+          }
+        : {}),
+      mode: 'normalized_corpus',
+      audit_path: 'normalized-corpus.jsonl',
+      audit_method: 'planners-quali-box/ingest',
+      snapshot_sha256: 'e'.repeat(64),
+    }];
+    if (extraSummarySource) {
+      batch.push({
+        source_id: 'internal-digest',
+        path: 'raw/digest_summary.csv',
+        kind: 'corpus',
+        role: '内部二手周报摘录（仅检索线索）',
+        provenance: 'unverified_summary',
+        coverage: 'full',
+        mode: 'normalized_corpus',
+        audit_path: 'normalized-corpus.jsonl',
+        audit_method: 'planners-quali-box/ingest',
+        snapshot_sha256: 'e'.repeat(64),
+      });
+    }
+    runFc(['ledger', 'register-batch', siPath, '--stamp', '--strict-files'], JSON.stringify(batch));
+
+    const derivedIds = extraSummarySource ? ['nps-open-q2', 'internal-digest'] : ['nps-open-q2'];
+    const vaProv = (provenance === 'unverified_summary' || extraSummarySource) ? 'unverified_summary' : 'verified_derived';
+    const vaId = 'quali-inductive-thematic';
+    const artifacts = [
+      { role: 'coded_corpus', path: 'coded-corpus.jsonl' },
+      { role: 'evidence_index', path: 'evidence-index.json' },
+      { role: 'report_markdown', path: 'report.md' },
+    ];
+    fs.writeFileSync(path.join(runDir, 'verified-analysis.json'), JSON.stringify({
+      contract_version: 'verified-analysis/1.0.0',
+      source_id: vaId,
+      report_path: 'report.md',
+      kind: 'document',
+      role: 'Q2 NPS 开放题归纳主题诊断（已验证定性分析）',
+      method: 'planners-quali-box/v2',
+      source_index: 'source-index.json',
+      derived_from_sources: derivedIds,
+      analysis_artifacts: artifacts,
+    }, null, 2));
+    runFc([
+      'ledger', 'register', siPath,
+      '--id', vaId,
+      '--path', 'quali-run/report.md',
+      '--kind', 'document',
+      '--role', 'Q2 NPS 开放题归纳主题诊断（已验证定性分析）',
+      '--provenance', vaProv,
+      '--mode', 'verified_analysis',
+      '--audit-path', 'verified-analysis.json',
+      '--audit-method', 'planners-quali-box/v2',
+      '--analysis-artifacts', JSON.stringify(artifacts),
+      '--derived-from-sources', JSON.stringify(derivedIds),
+      '--stamp', '--strict-files',
+    ]);
+    return {
+      runDir,
+      codedPath,
+      handoff: {
+        registered: true,
+        source_id: vaId,
+        provenance: vaProv,
+      },
+    };
+  }
+
+  const datasets = [{
+    dataset_id: 'nps-open-q2',
+    path: 'raw/nps_mixed.csv',
+    format: 'csv',
+    provenance,
+    role: 'Q2 NPS 开放题与评分原始样本',
+    text_fields: ['body'],
+    locator_fields: ['id'],
+    actor_field: 'author',
+    identity_status: 'verified',
+    evidence_role_field: 'role',
+    thread_field: 'thread',
+    group_field: 'segment',
+    timestamp_field: 'time',
+    engagement_field: 'engagement',
+    context_fields: ['note', 'segment'],
+    ...(coverageStatus === 'partial'
+      ? {
+          coverage_status: 'partial',
+          read_scope: '2026年3月1日-6日前6条校准样本',
+          gap_scope: '3月7日之后未导出开放题',
+          coverage_reason: '首批校准截断',
+          impact_if_incomplete: '月末大促期间用户反馈未覆盖',
+        }
+      : {}),
+  }];
+
+  if (extraSummarySource) {
+    datasets.push({
+      dataset_id: 'internal-digest',
+      path: 'raw/digest_summary.csv',
+      format: 'csv',
+      provenance: 'unverified_summary',
+      role: '内部二手周报摘录（仅检索线索）',
+      text_fields: ['body'],
+      locator_fields: ['id'],
+      actor_field: 'author',
+      identity_status: 'inferred',
+      evidence_role_field: 'role',
+      thread_field: 'thread',
+      group_field: 'segment',
+      timestamp_field: 'time',
+      context_fields: ['note'],
+    });
+  }
+
+  const cfgPath = path.join(baseDir, 'corpus-config.json');
+  fs.writeFileSync(cfgPath, JSON.stringify({ datasets }, null, 2));
+
+  const ing = runNode(QUALI_CLI, ['ingest', cfgPath, runDir], { cwd: baseDir });
+  assert.equal(ing.status, 0, `quali ingest failed: ${ing.stderr}\n${ing.stdout}`);
+
+  fs.writeFileSync(codedPath, codedRows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+
+  const metricsPath = path.join(runDir, 'metrics-ledger.json');
+  const agg = runNode(QUALI_CLI, [
+    'corpus', 'aggregate', codedPath,
+    '--corpus', corpusPath,
+    '--by', 'primary_code',
+    '--partition', 'primary-theme',
+    '--out', metricsPath,
+  ], { cwd: baseDir });
+  assert.equal(agg.status, 0, `quali corpus aggregate failed: ${agg.stderr}\n${agg.stdout}`);
+
+  const aggMetricsDoc = JSON.parse(fs.readFileSync(metricsPath, 'utf8'));
+  const mBilling = aggMetricsDoc.metrics.find((m) => m.label === 'billing_alert');
+  const mMobile = aggMetricsDoc.metrics.find((m) => m.label === 'mobile_sync');
+  assert.ok(mBilling && mMobile, 'aggregate must emit billing_alert and mobile_sync metrics');
+
   fs.writeFileSync(path.join(runDir, 'evidence-index.json'), JSON.stringify({
     schema_version: '2.0',
     entries: evidenceEntries,
@@ -307,7 +451,7 @@ function buildQualiVerifiedRun(baseDir, {
       overall_confidence: '中',
       overall_confidence_note: '两条主题均有独立受访者原音支持及反证边界。',
       decision_boundary: '仅限本批 Q2 开放题校准样本，不直接代表全量付费用户构成。',
-      confirmation_scope: '已在 CP0 确认采用通用归纳主题分析并输出 coded-corpus 交接定量箱。',
+      confirmation_scope: '已在方案确认（Plan Sign-off）环节确认采用通用归纳主题分析并输出 coded-corpus 交接定量箱。',
     },
     data_sources: [
       {
@@ -384,7 +528,7 @@ test('Slice 1: quanti normalize --from-quali-analysis ingests coded-corpus.jsonl
   t.after(() => rmDir(tmp));
 
   const quali = buildQualiVerifiedRun(path.join(tmp, 'quali-work'), {
-    provenance: 'primary',
+    provenance: 'source',
     coverageStatus: 'partial',
   });
 
@@ -401,10 +545,10 @@ test('Slice 1: quanti normalize --from-quali-analysis ingests coded-corpus.jsonl
   const normJson = JSON.parse(normRes.stdout);
   assert.equal(normJson.ok, true);
   assert.equal(normJson.quali_handoff.source_id, quali.handoff.source_id);
-  assert.equal(normJson.quali_handoff.provenance, 'primary');
+  assert.equal(normJson.quali_handoff.provenance, 'verified_derived');
   assert.equal(normJson.quali_handoff.inherited_blind_spots, 1);
 
-  // Verify flattened tabular rows preserve record_id, source_id, primary_code, codes, code_count, code__* and numeric coercion!
+  // Verify flattened tabular rows preserve record_id, source_id, primary_code, codes, code_count, code__* and raw_meta numeric coercion!
   const rows = fs.readFileSync(normOut, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.equal(rows.length, 6);
   const r1 = rows.find((r) => r.record_id === 'nps-open-q2__r1');
@@ -416,7 +560,8 @@ test('Slice 1: quanti normalize --from-quali-analysis ingests coded-corpus.jsonl
   assert.equal(r1.code__billing_alert, 1);
   assert.equal(r1.code__core_value, 1);
   assert.equal(r1.code__mobile_sync, 0);
-  assert.equal(r1.nps_score, 2);
+  assert.equal(r1.nps_score, 2, 'nps_score MUST flow cleanly from normalized-corpus.jsonl raw_meta even when absent from coded-corpus.jsonl');
+  assert.equal(r1.note, 'NPS-Q2', 'attribute columns from raw_meta must also survive handoff');
   assert.equal(r1.likes_display, 1200, 'Chinese magnitude 1.2千 must coerce cleanly to 1200');
   assert.equal(r1.engagement, 120, 'missing corpus numeric/meta columns should enrich cleanly from normalized-corpus.jsonl');
   assert.equal(r1.group, '贬损者');
@@ -424,7 +569,7 @@ test('Slice 1: quanti normalize --from-quali-analysis ingests coded-corpus.jsonl
   // Verify dataset-manifest.json
   const manifest = JSON.parse(fs.readFileSync(path.join(quantiDir, 'dataset-manifest.json'), 'utf8'));
   assert.equal(manifest.quali_handoff.source_id, quali.handoff.source_id);
-  assert.equal(manifest.quali_handoff.provenance, 'primary');
+  assert.equal(manifest.quali_handoff.provenance, 'verified_derived');
   assert.equal(manifest.tables.length, 1);
 
   // Verify Quanti source-index.json passes fact-check ledger validate --strict-files & inherits provenance + blind_spots
@@ -432,10 +577,11 @@ test('Slice 1: quanti normalize --from-quali-analysis ingests coded-corpus.jsonl
   const valRes = runNode(FACT_CHECK_CLI, ['ledger', 'validate', siPath, '--strict-files'], { cwd: tmp });
   assert.equal(valRes.status, 0, `fact-check ledger validate failed: ${valRes.stdout}\n${valRes.stderr}`);
   const siDoc = JSON.parse(fs.readFileSync(siPath, 'utf8'));
+  assert.equal(siDoc.contract_version, 'source-index/3.0.0');
   const importedQuali = siDoc.sources.find((s) => s.source_id === quali.handoff.source_id);
   assert.ok(importedQuali, 'source-index.json must contain imported Quali verified_analysis');
   assert.equal(importedQuali.audit_layer.mode, 'verified_analysis');
-  assert.equal(importedQuali.provenance, 'primary');
+  assert.equal(importedQuali.provenance, 'verified_derived');
   assert.ok(
     siDoc.blind_spots.some((b) => (b.gap_scope || b.scope) === '3月7日之后未导出开放题'),
     'Quanti source-index.json must inherit Quali blind_spots[]',
@@ -451,9 +597,9 @@ test('Slice 1: quanti normalize --from-quali-analysis ingests coded-corpus.jsonl
   ], { cwd: tmp });
   assert.equal(aliasRes.status, 0, `--quali-run alias failed: ${aliasRes.stderr}`);
 
-  // Verify provenance laundering attempt on summary-backed Quali run is REJECTED by normalize!
+  // Verify provenance laundering attempt on unverified_summary-backed Quali run is REJECTED by normalize!
   const sumQuali = buildQualiVerifiedRun(path.join(tmp, 'quali-summary'), {
-    provenance: 'summary',
+    provenance: 'unverified_summary',
     coverageStatus: 'full',
     claimStatus: 'hypothesis',
   });
@@ -462,11 +608,11 @@ test('Slice 1: quanti normalize --from-quali-analysis ingests coded-corpus.jsonl
   const launderRes = runNode(QUANTI_CLI, [
     'normalize',
     '--from-quali-analysis', sumQuali.runDir,
-    '--provenance', 'primary',
+    '--provenance', 'verified_derived',
     '--output', path.join(launderDir, 'normalized.jsonl'),
   ], { cwd: tmp });
-  assert.notEqual(launderRes.status, 0, 'trying to override summary Quali handoff with --provenance primary MUST fail');
-  assert.match(launderRes.stderr, /provenance|summary|上限|洗白/i);
+  assert.notEqual(launderRes.status, 0, 'trying to override unverified_summary Quali handoff with --provenance verified_derived MUST fail');
+  assert.match(launderRes.stderr, /provenance|unverified_summary|上限|洗白/i);
 });
 
 /**
@@ -492,7 +638,7 @@ function scaffoldQuantiFromQuali(quantiDir, quali, {
   ], { cwd: quantiDir });
   assert.equal(norm.status, 0, `quanti normalize failed: ${norm.stderr}\n${norm.stdout}`);
 
-  // 3. Write CP0 plan.json
+  // 3. Write Plan Sign-off plan.json
   const plan = {
     schema_version: '1.0',
     context_id: 'nps-mixed-audit',
@@ -548,7 +694,7 @@ function scaffoldQuantiFromQuali(quantiDir, quali, {
         omission_reason: null,
       },
     ],
-    confirmation_scope: '用户在 CP0 确认基于定性编码语料开展主题×评分描述对比，并引用已验证定性原音，不做因果推断。',
+    confirmation_scope: '用户在方案确认（Plan Sign-off）环节确认基于定性编码语料开展主题×评分描述对比，并引用已验证定性原音，不做因果推断。',
   };
   fs.writeFileSync(path.join(quantiDir, 'plan.json'), JSON.stringify(plan, null, 2));
 
@@ -709,7 +855,7 @@ fs.writeFileSync(outPath, JSON.stringify(out, null, 2));
       {
         title: '跨箱数音联动口径',
         content: [
-          'CP0 确认范围：基于 planners-quali-box 已验证编码语料与原音证据开展描述性联动对比。',
+          '方案确认范围：基于 planners-quali-box 已验证编码语料与原音证据开展描述性联动对比。',
           '所有统计指标均由 calc_mixed.mjs 直出并锁定 computation_trace，定性原音经 source-index.json 回溯校验。',
         ],
       },
@@ -728,7 +874,7 @@ test('Slice 2A: full mixed-method E2E (Quali -> Quanti compute/render/check with
   t.after(() => rmDir(tmp));
 
   const quali = buildQualiVerifiedRun(path.join(tmp, 'quali-work'), {
-    provenance: 'primary',
+    provenance: 'source',
     coverageStatus: 'partial',
   });
   const quantiDir = path.join(tmp, 'quanti-run');
@@ -776,7 +922,7 @@ test('Slice 2A: full mixed-method E2E (Quali -> Quanti compute/render/check with
   const finJson = JSON.parse(fin.stdout);
   assert.equal(finJson.valid, true);
   assert.equal(finJson.handoff?.registered, true, 'final check must register Quanti verified_analysis');
-  assert.equal(finJson.handoff?.provenance, 'primary');
+  assert.equal(finJson.handoff?.provenance, 'verified_derived');
   assert.ok(finJson.handoff?.inherited_blind_spots >= 1);
 
   // Verify Quanti source-index.json validates cleanly via fact-check CLI (multi-hop verified_analysis!)
@@ -808,7 +954,7 @@ test('Slice 2B: negative mixed-method gates reject unknown evidence_id, summary-
 
   // Neg 1: Unknown evidence_id in facts[].evidence_refs and sections[].evidence_refs
   {
-    const quali = buildQualiVerifiedRun(path.join(tmp, 'q-primary'), { provenance: 'primary', coverageStatus: 'full' });
+    const quali = buildQualiVerifiedRun(path.join(tmp, 'q-primary'), { provenance: 'source', coverageStatus: 'full' });
     const qDir = path.join(tmp, 'quanti-unknown-ev');
     scaffoldQuantiFromQuali(qDir, quali, {
       factEvidenceRefs: ['ev-01', 'ev-nonexistent-99'],
@@ -827,10 +973,10 @@ test('Slice 2B: negative mixed-method gates reject unknown evidence_id, summary-
     assert.notEqual(ren.status, 0, 'render MUST fail-fast on unknown Quali evidence_id');
   }
 
-  // Neg 2: summary-backed Quali handoff MUST fail (no summary laundering across boxes!)
+  // Neg 2: unverified_summary-backed Quali handoff MUST fail (no summary laundering across boxes!)
   {
     const sumQuali = buildQualiVerifiedRun(path.join(tmp, 'q-summary'), {
-      provenance: 'summary',
+      provenance: 'unverified_summary',
       coverageStatus: 'full',
       claimStatus: 'hypothesis',
     });
@@ -841,20 +987,20 @@ test('Slice 2B: negative mixed-method gates reject unknown evidence_id, summary-
     });
 
     const pre = runNode(QUANTI_CLI, ['check', qDir, '--stage', 'preflight', '--json'], { cwd: tmp });
-    assert.equal(pre.status, 1, 'summary-backed Quali handoff MUST fail preflight check');
+    assert.equal(pre.status, 1, 'unverified_summary-backed Quali handoff MUST fail preflight check');
     const preJson = JSON.parse(pre.stdout);
     const errCodes = preJson.errors.map((e) => e.code);
     assert.ok(errCodes.includes('summary_provenance_forbidden'), `expected summary_provenance_forbidden, got ${JSON.stringify(errCodes)}`);
     assert.ok(errCodes.includes('quali_evidence_summary_forbidden'), `expected quali_evidence_summary_forbidden, got ${JSON.stringify(errCodes)}`);
 
     const ren = runNode(QUANTI_CLI, ['render', qDir], { cwd: tmp });
-    assert.notEqual(ren.status, 0, 'render MUST refuse summary-backed Quali evidence');
+    assert.notEqual(ren.status, 0, 'render MUST refuse unverified_summary-backed Quali evidence');
   }
 
-  // Neg 3: Mixed primary + summary Quali run citing specifically the summary-origin evidence_id
+  // Neg 3: Mixed source + unverified_summary Quali run citing specifically the unverified_summary-origin evidence_id
   {
     const mixedQuali = buildQualiVerifiedRun(path.join(tmp, 'q-mixed-prov'), {
-      provenance: 'primary',
+      provenance: 'source',
       coverageStatus: 'full',
       extraSummarySource: true,
     });
@@ -875,5 +1021,134 @@ test('Slice 2B: negative mixed-method gates reject unknown evidence_id, summary-
     const ren = runNode(QUANTI_CLI, ['render', qDir], { cwd: tmp });
     assert.notEqual(ren.status, 0, 'render MUST refuse citing a summary-origin evidence_id');
   }
+});
+
+test('Slice 2C (B.4): quali-evidence provenance normalization strictly version-gates legacy 2.1.0 enums (rejected in 3.0.0, read-compat only in 2.1.0)', async (t) => {
+  const { resolveQualiEvidenceRefs } = await import('./lib/quali-evidence.mjs');
+  const { normalizeProvenance } = await import('./lib/provenance.mjs');
+
+  // Unit seam: normalizeProvenance version-gating
+  assert.equal(normalizeProvenance('primary', { contractVersion: 'source-index/2.1.0' }).value, 'source');
+  assert.equal(normalizeProvenance('secondary', { contractVersion: 'source-index/2.1.0' }).value, 'source');
+  assert.equal(normalizeProvenance('press', { contractVersion: 'source-index/2.1.0' }).value, 'source');
+  assert.equal(normalizeProvenance('summary', { contractVersion: 'source-index/2.1.0' }).value, 'unverified_summary');
+  for (const legacy of ['primary', 'secondary', 'press', 'summary']) {
+    const res30 = normalizeProvenance(legacy, { contractVersion: 'source-index/3.0.0' });
+    assert.equal(res30.value, null, `source-index/3.0.0 MUST reject legacy enum ${legacy}`);
+  }
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-ev-ver-gate-'));
+  t.after(() => rmDir(tmp));
+
+  function buildScenario(name, { quantiContractVersion, quantiVaProv, qualiContractVersion, qualiOriginProv }) {
+    const scDir = path.join(tmp, name);
+    const qualiDir = path.join(scDir, 'quali');
+    const quantiDir = path.join(scDir, 'quanti');
+    fs.mkdirSync(qualiDir, { recursive: true });
+    fs.mkdirSync(quantiDir, { recursive: true });
+
+    const evPath = path.join(qualiDir, 'evidence-index.json');
+    fs.writeFileSync(evPath, JSON.stringify({
+      schema_version: '2.0',
+      entries: [{
+        evidence_id: 'ev-01',
+        record_id: 'ds__r1',
+        source_id: 'src-raw',
+        dataset_id: 'src-raw',
+        locator: 'r1',
+        actor_identity: '受访者甲',
+        identity_status: 'verified',
+        evidence_role: 'survey_open_ended',
+        handle: 'E01',
+        text: '测试原音句子。',
+        context: '回访',
+      }],
+    }), 'utf8');
+
+    fs.writeFileSync(path.join(qualiDir, 'source-index.json'), JSON.stringify({
+      contract_version: qualiContractVersion,
+      source_root: '.',
+      sources: [{
+        source_id: 'src-raw',
+        origin: { path: 'raw.csv', sha256: null },
+        kind: 'corpus',
+        provenance: qualiOriginProv,
+        role: '原始语料',
+        audit_layer: { mode: 'source_file', path: null, sha256: null, derived_from_sha256: null, snapshot_sha256: null, method: null, anchor_marks: null },
+        coverage: { status: 'full', read_scope: null, reason: null, impact_if_incomplete: null, counts: null },
+      }],
+      blind_spots: [],
+    }), 'utf8');
+
+    fs.writeFileSync(path.join(quantiDir, 'source-index.json'), JSON.stringify({
+      contract_version: quantiContractVersion,
+      source_root: '.',
+      sources: [{
+        source_id: 'va-quali',
+        origin: { path: '../quali/report.md', sha256: null },
+        kind: 'document',
+        provenance: quantiVaProv,
+        role: '定性交接',
+        audit_layer: {
+          mode: 'verified_analysis',
+          path: null,
+          sha256: null,
+          derived_from_sha256: null,
+          snapshot_sha256: null,
+          method: 'planners-quali-box/v2',
+          anchor_marks: null,
+          derived_from_sources: ['src-raw'],
+          upstream_source_index: { path: '../quali/source-index.json', index_sha256: null },
+          analysis_artifacts: [{ path: '../quali/evidence-index.json', role: 'evidence_index' }],
+        },
+        coverage: { status: 'full', read_scope: null, reason: null, impact_if_incomplete: null, counts: null },
+      }],
+      blind_spots: [],
+    }), 'utf8');
+
+    return resolveQualiEvidenceRefs(quantiDir, { facts: [{ fact_id: 'f1', evidence_refs: ['ev-01'] }], sections: [] });
+  }
+
+  // 1) Legacy enum inside a source-index/3.0.0 upstream Quali ledger MUST be rejected
+  for (const legacy of ['primary', 'secondary', 'press', 'summary']) {
+    const r = buildScenario(`up30-${legacy}`, {
+      quantiContractVersion: 'source-index/3.0.0',
+      quantiVaProv: 'verified_derived',
+      qualiContractVersion: 'source-index/3.0.0',
+      qualiOriginProv: legacy,
+    });
+    assert.equal(r.resolved.size, 0, `3.0.0 upstream ledger with legacy provenance=${legacy} MUST NOT resolve`);
+    assert.equal(r.summaryViolations.length, 1, `3.0.0 upstream ledger with legacy provenance=${legacy} MUST record violation`);
+  }
+
+  // 2) Legacy enum on Quanti 3.0.0 verified_analysis entry MUST be rejected
+  const rVa30 = buildScenario('va30-primary', {
+    quantiContractVersion: 'source-index/3.0.0',
+    quantiVaProv: 'primary',
+    qualiContractVersion: 'source-index/3.0.0',
+    qualiOriginProv: 'source',
+  });
+  assert.equal(rVa30.resolved.size, 0, '3.0.0 ledger with legacy provenance=primary on verified_analysis MUST be rejected');
+  assert.equal(rVa30.summaryViolations.length, 1);
+
+  // 3) Legacy 2.1.0 upstream Quali ledger with secondary/primary/press resolves cleanly via read-compat
+  const rUp21 = buildScenario('up21-secondary', {
+    quantiContractVersion: 'source-index/3.0.0',
+    quantiVaProv: 'verified_derived',
+    qualiContractVersion: 'source-index/2.1.0',
+    qualiOriginProv: 'secondary',
+  });
+  assert.equal(rUp21.resolved.size, 1, '2.1.0 upstream ledger with secondary must map cleanly to source');
+  assert.equal(rUp21.summaryViolations.length, 0);
+
+  // 4) Legacy 2.1.0 upstream Quali ledger with summary is still blocked
+  const rUp21Sum = buildScenario('up21-summary', {
+    quantiContractVersion: 'source-index/3.0.0',
+    quantiVaProv: 'verified_derived',
+    qualiContractVersion: 'source-index/2.1.0',
+    qualiOriginProv: 'summary',
+  });
+  assert.equal(rUp21Sum.resolved.size, 0, '2.1.0 upstream ledger with summary MUST be blocked');
+  assert.equal(rUp21Sum.summaryViolations.length, 1);
 });
 

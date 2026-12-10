@@ -6,11 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { runQuantiCli } from './quanti.mjs';
+import { CliExit } from './lib/cli-args.mjs';
+import { invokeFactCheck } from './lib/fact-check-client.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const QUANTI_CLI = path.join(ROOT, 'scripts', 'quanti.mjs');
 
-function runQuanti(args, options = {}) {
+function runQuantiSubprocess(args, options = {}) {
   return spawnSync(process.execPath, [QUANTI_CLI, ...args], {
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
@@ -18,20 +21,53 @@ function runQuanti(args, options = {}) {
   });
 }
 
-test('Slice 1A: quanti.mjs --help exits 0 on root and subcommands, rejects unknown flags', () => {
+async function runQuanti(args, options = {}) {
+  if (options.env && options.env !== process.env) {
+    return runQuantiSubprocess(args, options);
+  }
+  const prevCwd = process.cwd();
+  const targetCwd = options.cwd ? path.resolve(options.cwd) : null;
+  if (targetCwd && targetCwd !== prevCwd) process.chdir(targetCwd);
+  try {
+    const res = await runQuantiCli(args);
+    return {
+      status: res?.code ?? 0,
+      stdout: res?.stdout !== undefined && res?.stdout !== null && res.stdout !== '' ? `${res.stdout}\n` : '',
+      stderr: res?.stderr !== undefined && res?.stderr !== null && res.stderr !== '' ? `${res.stderr}\n` : '',
+    };
+  } catch (err) {
+    if (err instanceof CliExit) {
+      return {
+        status: err.code,
+        stdout: err.stdout !== null ? `${err.stdout}\n` : '',
+        stderr: err.stderr !== null ? `${err.stderr}\n` : '',
+      };
+    }
+    return {
+      status: 2,
+      stdout: '',
+      stderr: `${err?.message || String(err)}\n`,
+    };
+  } finally {
+    if (targetCwd && targetCwd !== prevCwd) process.chdir(prevCwd);
+  }
+}
+
+test('Slice 1A: quanti.mjs --help exits 0 on root and subcommands, rejects unknown flags', async () => {
   for (const argv of [
     ['--help'],
     ['inspect', '--help'],
     ['normalize', '--help'],
     ['compute', '--help'],
   ]) {
-    const res = runQuanti(argv);
+    const res = await runQuanti(argv);
     assert.equal(res.status, 0, `expected exit 0 for ${argv.join(' ')}, stderr=${res.stderr}`);
     assert.match(res.stdout, /用法|Usage/i);
   }
-  const badCmd = runQuanti(['nonexistent-cmd']);
+  assert.equal(runQuantiSubprocess(['--help']).status, 0);
+  const badCmd = runQuantiSubprocess(['nonexistent-cmd']);
   assert.notEqual(badCmd.status, 0);
-  const badFlag = runQuanti(['inspect', '--unknown-flag-xyz', 'foo.csv']);
+  const badFlag = await runQuanti(['inspect', '--unknown-flag-xyz', 'foo.csv']);
   assert.equal(badFlag.status, 2);
 });
 
@@ -122,14 +158,14 @@ wb.save(${JSON.stringify(xlsxPath)})
     const excelMeta = data.loadTable(xlsxPath, { sheet: '投放明细' });
     assert.equal(excelMeta.sheets.length, 2);
     assert.deepEqual(excelMeta.sheets.map((s) => s.name), ['说明页', '投放明细']);
-    assert.equal(excelMeta.header_row, 3, `expected auto header_row=3 (0-based), got ${excelMeta.header_row}`);
+    assert.equal(excelMeta.header_row, 4, `expected auto header_row=4 (1-based), got ${excelMeta.header_row}`);
     assert.equal(excelMeta.rows.length, 3);
     assert.equal(excelMeta.rows[0]['品牌'], '品牌A');
     assert.equal(excelMeta.rows[0]['日期'], '2026-01-15');
     assert.equal(excelMeta.rows[0]['花费'], '1.2万');
 
-    // Explicit --header-row override
-    const explicit = data.loadTable(xlsxPath, { sheet: 1, headerRow: 3 });
+    // Explicit 1-based --header-row override
+    const explicit = data.loadTable(xlsxPath, { sheet: 1, headerRow: 4 });
     assert.equal(explicit.rows.length, 3);
     assert.equal(explicit.selected_sheet.name, '投放明细');
 
@@ -145,7 +181,7 @@ wb.save(${JSON.stringify(xlsxPath)})
   }
 });
 
-test('Slice 2A: quanti.mjs inspect infers dirty Chinese types and refuses mixed percent scale corruption', () => {
+test('Slice 2A: quanti.mjs inspect infers dirty Chinese types and refuses mixed percent scale corruption', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-slice2a-'));
   try {
     const csvPath = path.join(tmp, 'dirty_mixed.csv');
@@ -157,7 +193,7 @@ test('Slice 2A: quanti.mjs inspect infers dirty Chinese types and refuses mixed 
       '2026-01-10,品牌B,12.5k,10%,12.5,否',
     ].join('\n') + '\n', 'utf8');
     const outPath = path.join(tmp, 'data-profile.json');
-    const res = runQuanti(['inspect', csvPath, '--output', outPath, '--outcome', 'GMV', '--group', '品牌']);
+    const res = await runQuanti(['inspect', csvPath, '--output', outPath, '--outcome', 'GMV', '--group', '品牌']);
     assert.equal(res.status, 0, `inspect failed: ${res.stderr}`);
     const profile = JSON.parse(fs.readFileSync(outPath, 'utf8'));
     const byName = Object.fromEntries(profile.columns.map((c) => [c.name, c]));
@@ -192,7 +228,7 @@ test('Slice 2A: quanti.mjs inspect infers dirty Chinese types and refuses mixed 
   }
 });
 
-test('Slice 2B: QT09 Evidence Viability Gate triggers fatal on all-zero outcome and single-value group', () => {
+test('Slice 2B: QT09 Evidence Viability Gate triggers fatal on all-zero outcome and single-value group', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-slice2b-'));
   try {
     const csvPath = path.join(tmp, 'qt09_all_zero.csv');
@@ -202,7 +238,7 @@ test('Slice 2B: QT09 Evidence Viability Gate triggers fatal on all-zero outcome 
     }
     fs.writeFileSync(csvPath, lines.join('\n') + '\n', 'utf8');
     const outPath = path.join(tmp, 'qt09-profile.json');
-    const res = runQuanti(['inspect', csvPath, '--output', outPath, '--outcome', 'likes', '--group', 'brand']);
+    const res = await runQuanti(['inspect', csvPath, '--output', outPath, '--outcome', 'likes', '--group', 'brand']);
     assert.equal(res.status, 0, `inspect should succeed writing fatal profile: ${res.stderr}`);
     const profile = JSON.parse(fs.readFileSync(outPath, 'utf8'));
     assert.equal(profile.viability.status, 'fatal');
@@ -214,14 +250,14 @@ test('Slice 2B: QT09 Evidence Viability Gate triggers fatal on all-zero outcome 
     assert.ok(profile.viability.data_needed.some((d) => d.includes('likes')));
     assert.ok(profile.viability.data_needed.some((d) => d.includes('brand')));
 
-    const strictRes = runQuanti(['inspect', csvPath, '--output', outPath, '--outcome', 'likes', '--group', 'brand', '--fail-on-fatal']);
+    const strictRes = await runQuanti(['inspect', csvPath, '--output', outPath, '--outcome', 'likes', '--group', 'brand', '--fail-on-fatal']);
     assert.equal(strictRes.status, 1);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test('Slice 2C: inspect detects cross-file duplicate entity keys, time-window mismatch, and multi-sheet Excel metadata', () => {
+test('Slice 2C: inspect detects cross-file duplicate entity keys, time-window mismatch, and multi-sheet Excel metadata', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-slice2c-'));
   try {
     const annualPath = path.join(tmp, 'annual.csv');
@@ -239,7 +275,7 @@ test('Slice 2C: inspect detects cross-file duplicate entity keys, time-window mi
       'n4,2025-12-28,BrandB,1.8万',
     ].join('\n') + '\n', 'utf8');
     const outPath = path.join(tmp, 'multi-profile.json');
-    const res = runQuanti([
+    const res = await runQuanti([
       'inspect', annualPath, recentPath,
       '--output', outPath,
       '--entity-key', 'note_id',
@@ -273,11 +309,11 @@ wb.save(${JSON.stringify(xlsxPath)})
 `], { encoding: 'utf8' });
     assert.equal(py.status, 0);
     const xlsxProfilePath = path.join(tmp, 'xlsx-profile.json');
-    const xRes = runQuanti(['inspect', xlsxPath, '--sheet', '明细', '--output', xlsxProfilePath, '--outcome', 'gmv', '--group', 'brand']);
+    const xRes = await runQuanti(['inspect', xlsxPath, '--sheet', '明细', '--output', xlsxProfilePath, '--outcome', 'gmv', '--group', 'brand']);
     assert.equal(xRes.status, 0, `xlsx inspect failed: ${xRes.stderr}`);
     const xp = JSON.parse(fs.readFileSync(xlsxProfilePath, 'utf8'));
     assert.equal(xp.sheets.length, 2);
-    assert.equal(xp.header_row, 2);
+    assert.equal(xp.header_row, 3);
     assert.equal(xp.row_count, 2);
     assert.equal(xp.viability.status, 'ok');
   } finally {
@@ -285,7 +321,7 @@ wb.save(${JSON.stringify(xlsxPath)})
   }
 });
 
-test('Slice 3A: quanti.mjs normalize coerces dirty units with _raw audit and blocks silent mixed percent scale', () => {
+test('Slice 3A: quanti.mjs normalize coerces dirty units with _raw audit and blocks silent mixed percent scale', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-slice3a-'));
   try {
     const cleanCsv = path.join(tmp, 'dirty_clean_pct.csv');
@@ -298,12 +334,12 @@ test('Slice 3A: quanti.mjs normalize coerces dirty units with _raw audit and blo
     const manifestPath = path.join(tmp, 'run', 'dataset-manifest.json');
     const idxPath = path.join(tmp, 'run', 'source-index.json');
 
-    const res = runQuanti([
+    const res = await runQuanti([
       'normalize', cleanCsv,
       '--output', outJsonl,
       '--manifest', manifestPath,
       '--source-index', idxPath,
-      '--provenance', 'primary',
+      '--provenance', 'source',
     ]);
     assert.equal(res.status, 0, `normalize failed: ${res.stderr}`);
     const rows = fs.readFileSync(outJsonl, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
@@ -322,10 +358,10 @@ test('Slice 3A: quanti.mjs normalize coerces dirty units with _raw audit and blo
     // Mixed percent scale in same column must fail-fast under default strict mode
     const mixedCsv = path.join(tmp, 'mixed_pct.csv');
     fs.writeFileSync(mixedCsv, 'id,rate\n1,12.5%\n2,0.15\n3,12.5\n', 'utf8');
-    const badRes = runQuanti([
+    const badRes = await runQuanti([
       'normalize', mixedCsv,
       '--output', path.join(tmp, 'bad', 'normalized.jsonl'),
-      '--provenance', 'primary',
+      '--provenance', 'source',
     ]);
     assert.notEqual(badRes.status, 0);
     assert.match(badRes.stderr, /rate|percent|尺度/i);
@@ -334,7 +370,7 @@ test('Slice 3A: quanti.mjs normalize coerces dirty units with _raw audit and blo
   }
 });
 
-test('Slice 3B: dedup policies handle Adidas-vs-Nike distinct notes and QT08 cross-file duplicates', () => {
+test('Slice 3B: dedup policies handle Adidas-vs-Nike distinct notes and QT08 cross-file duplicates', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-slice3b-'));
   try {
     // 1. Adidas vs Nike: identical title/date/likes but distinct note_id -> NEVER falsely deduped!
@@ -344,12 +380,12 @@ test('Slice 3B: dedup policies handle Adidas-vs-Nike distinct notes and QT08 cro
     fs.writeFileSync(nike, 'note_id,brand,title,date,likes\nnk_001,Nike,春季跑鞋实测,2026-03-01,1.2万\n', 'utf8');
 
     const anOut = path.join(tmp, 'an', 'normalized.jsonl');
-    const anRes = runQuanti([
+    const anRes = await runQuanti([
       'normalize', adidas, nike,
       '--output', anOut,
       '--entity-key', 'note_id',
       '--dedup-policy', 'keep-first',
-      '--provenance', 'primary',
+      '--provenance', 'source',
     ]);
     assert.equal(anRes.status, 0, `Adidas-vs-Nike normalize failed: ${anRes.stderr}`);
     const anRows = fs.readFileSync(anOut, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
@@ -357,11 +393,11 @@ test('Slice 3B: dedup policies handle Adidas-vs-Nike distinct notes and QT08 cro
     assert.ok(anRows.every((r) => r.canonical_sample === true && r.duplicate_entity === false));
 
     // --dedup-policy keep-first without --entity-key must fail-fast
-    const noKeyRes = runQuanti([
+    const noKeyRes = await runQuanti([
       'normalize', adidas, nike,
       '--output', path.join(tmp, 'nokey', 'normalized.jsonl'),
       '--dedup-policy', 'keep-first',
-      '--provenance', 'primary',
+      '--provenance', 'source',
     ]);
     assert.equal(noKeyRes.status, 2);
 
@@ -373,7 +409,7 @@ test('Slice 3B: dedup policies handle Adidas-vs-Nike distinct notes and QT08 cro
 
     // keep-first
     const kfOut = path.join(tmp, 'kf', 'normalized.jsonl');
-    assert.equal(runQuanti(['normalize', f1, f2, '--output', kfOut, '--entity-key', 'note_id', '--dedup-policy', 'keep-first', '--provenance', 'primary']).status, 0);
+    assert.equal((await runQuanti(['normalize', f1, f2, '--output', kfOut, '--entity-key', 'note_id', '--dedup-policy', 'keep-first', '--provenance', 'source'])).status, 0);
     const kfRows = fs.readFileSync(kfOut, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.equal(kfRows.filter((r) => r.canonical_sample).length, 3);
     assert.equal(kfRows.find((r) => r.note_id === 'n_shared' && r.likes === 10).canonical_sample, true);
@@ -382,21 +418,21 @@ test('Slice 3B: dedup policies handle Adidas-vs-Nike distinct notes and QT08 cro
 
     // keep-last
     const klOut = path.join(tmp, 'kl', 'normalized.jsonl');
-    assert.equal(runQuanti(['normalize', f1, f2, '--output', klOut, '--entity-key', 'note_id', '--dedup-policy', 'keep-last', '--provenance', 'primary']).status, 0);
+    assert.equal((await runQuanti(['normalize', f1, f2, '--output', klOut, '--entity-key', 'note_id', '--dedup-policy', 'keep-last', '--provenance', 'source'])).status, 0);
     const klRows = fs.readFileSync(klOut, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.equal(klRows.find((r) => r.note_id === 'n_shared' && r.likes === 10).canonical_sample, false);
     assert.equal(klRows.find((r) => r.note_id === 'n_shared' && r.likes === 20).canonical_sample, true);
 
     // keep-all-tagged
     const kaOut = path.join(tmp, 'ka', 'normalized.jsonl');
-    assert.equal(runQuanti(['normalize', f1, f2, '--output', kaOut, '--entity-key', 'note_id', '--dedup-policy', 'keep-all-tagged', '--provenance', 'primary']).status, 0);
+    assert.equal((await runQuanti(['normalize', f1, f2, '--output', kaOut, '--entity-key', 'note_id', '--dedup-policy', 'keep-all-tagged', '--provenance', 'source'])).status, 0);
     const kaRows = fs.readFileSync(kaOut, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.equal(kaRows.filter((r) => r.canonical_sample).length, 4);
     assert.equal(kaRows.filter((r) => r.duplicate_entity).length, 2);
 
     // error-on-duplicate
     const errOut = path.join(tmp, 'err', 'normalized.jsonl');
-    const errRes = runQuanti(['normalize', f1, f2, '--output', errOut, '--entity-key', 'note_id', '--dedup-policy', 'error-on-duplicate', '--provenance', 'primary']);
+    const errRes = await runQuanti(['normalize', f1, f2, '--output', errOut, '--entity-key', 'note_id', '--dedup-policy', 'error-on-duplicate', '--provenance', 'source']);
     assert.notEqual(errRes.status, 0);
     assert.match(errRes.stderr, /n_shared/);
     assert.equal(fs.existsSync(errOut), false);
@@ -426,7 +462,7 @@ test('Slice 3C: --inputs-config supports per-file mixed provenance, unread/exclu
         observation_unit: 'note',
         kind: 'workbook',
         role: '原始笔记表现表',
-        provenance: 'primary',
+        provenance: 'source',
         coverage: 'full',
       },
       {
@@ -436,7 +472,7 @@ test('Slice 3C: --inputs-config supports per-file mixed provenance, unread/exclu
         observation_unit: 'note_keyword',
         kind: 'workbook',
         role: '第三方工具导出关键词表',
-        provenance: 'secondary',
+        provenance: 'source',
         coverage: 'partial',
         read_scope: '头部 100 关联词',
         gap_scope: '长尾 900 关联词未导出',
@@ -455,7 +491,7 @@ test('Slice 3C: --inputs-config supports per-file mixed provenance, unread/exclu
         path: path.join(dataDir, 'excluded_summary.csv'),
         source_id: 'src-summary-excluded',
         kind: 'document',
-        provenance: 'summary',
+        provenance: 'unverified_summary',
         coverage: 'excluded',
         reason: '属于二次摘要，禁止进入定量分母',
         impact: '仅作背景线索，不进入计算模型',
@@ -465,7 +501,7 @@ test('Slice 3C: --inputs-config supports per-file mixed provenance, unread/exclu
     const runDir = path.join(tmp, 'run');
     const manifestPath = path.join(runDir, 'dataset-manifest.json');
     const idxPath = path.join(runDir, 'source-index.json');
-    const res = runQuanti([
+    const res = await runQuanti([
       'normalize',
       '--inputs-config', configPath,
       '--output', runDir,
@@ -485,12 +521,12 @@ test('Slice 3C: --inputs-config supports per-file mixed provenance, unread/exclu
     assert.equal(manifest.join_checks[0].cardinality, '1:N');
 
     const idx = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
-    assert.equal(idx.contract_version, 'source-index/2.1.0');
+    assert.equal(idx.contract_version, 'source-index/3.0.0');
     assert.match(idx.index_sha256, /^[a-f0-9]{64}$/);
     assert.equal(idx.sources.length, 4);
     const byId = Object.fromEntries(idx.sources.map((s) => [s.source_id, s]));
-    assert.equal(byId['src-notes-primary'].provenance, 'primary');
-    assert.equal(byId['src-keywords-secondary'].provenance, 'secondary');
+    assert.equal(byId['src-notes-primary'].provenance, 'source');
+    assert.equal(byId['src-keywords-secondary'].provenance, 'source');
     assert.equal(byId['src-keywords-secondary'].coverage.read_scope, '头部 100 关联词');
     assert.equal(byId['src-q4-unread'].coverage.status, 'unread');
     assert.equal(byId['src-q4-unread'].origin.sha256, null);
@@ -502,14 +538,14 @@ test('Slice 3C: --inputs-config supports per-file mixed provenance, unread/exclu
     assert.notEqual(kwSpot?.gap_scope, byId['src-keywords-secondary'].coverage.read_scope);
 
     // Must pass planners-fact-check strict-files validation!
-    const valRes = spawnSync(process.execPath, [factCheckCli, 'ledger', 'validate', idxPath, '--strict-files'], { encoding: 'utf8' });
+    const valRes = await invokeFactCheck(['ledger', 'validate', idxPath, '--strict-files']);
     assert.equal(valRes.status, 0, `fact-check ledger validate failed:\n${valRes.stdout}\n${valRes.stderr}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test('Slice 4A: quanti.mjs compute executes Python & Node scripts, stamps computation_trace, and detects tampering & script drift', () => {
+test('Slice 4A: quanti.mjs compute executes Python & Node scripts, stamps computation_trace, and detects tampering & script drift', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-slice4a-'));
   try {
     const csvPath = path.join(tmp, 'sales.csv');
@@ -524,17 +560,17 @@ test('Slice 4A: quanti.mjs compute executes Python & Node scripts, stamps comput
     const runDir = path.join(tmp, 'run');
     fs.mkdirSync(path.join(runDir, 'work'), { recursive: true });
     const profilePath = path.join(runDir, 'data-profile.json');
-    assert.equal(runQuanti(['inspect', csvPath, '--output', profilePath, '--outcome', 'gmv', '--group', 'brand']).status, 0);
+    assert.equal((await runQuanti(['inspect', csvPath, '--output', profilePath, '--outcome', 'gmv', '--group', 'brand'])).status, 0);
     const profile = JSON.parse(fs.readFileSync(profilePath, 'utf8'));
 
-    assert.equal(runQuanti([
+    assert.equal((await runQuanti([
       'normalize', csvPath,
       '--output', path.join(runDir, 'normalized-dataset.jsonl'),
       '--manifest', path.join(runDir, 'dataset-manifest.json'),
       '--source-index', path.join(runDir, 'source-index.json'),
       '--source-snapshot', profile.snapshot.sha256,
-      '--provenance', 'primary',
-    ]).status, 0);
+      '--provenance', 'source',
+    ])).status, 0);
 
     // 1. Python script compute
     const pyScript = path.join(runDir, 'work', 'compute.py');
@@ -563,7 +599,7 @@ with open(out_path, "w", encoding="utf-8") as f:
     json.dump(res, f, ensure_ascii=False, indent=2)
 `, 'utf8');
 
-    const compRes = runQuanti(['compute', '--script', pyScript, '--run-dir', runDir]);
+    const compRes = await runQuanti(['compute', '--script', pyScript, '--run-dir', runDir]);
     assert.equal(compRes.status, 0, `compute py failed: ${compRes.stderr}`);
 
     const resultsPath = path.join(runDir, 'analysis-results.json');
@@ -577,7 +613,7 @@ with open(out_path, "w", encoding="utf-8") as f:
     assert.ok(resultsDoc.computation_trace.executed_at);
 
     // Verify passes on untouched artifacts
-    const verOk = runQuanti(['compute', '--verify', '--run-dir', runDir]);
+    const verOk = await runQuanti(['compute', '--verify', '--run-dir', runDir]);
     assert.equal(verOk.status, 0, `verify should pass: ${verOk.stderr}`);
 
     // Manual tampering of a result value must be caught!
@@ -585,15 +621,15 @@ with open(out_path, "w", encoding="utf-8") as f:
     const tampered = JSON.parse(originalText);
     tampered.results['brand-a-mean'].value = 99999;
     fs.writeFileSync(resultsPath, JSON.stringify(tampered, null, 2), 'utf8');
-    const verTamper = runQuanti(['compute', '--verify', '--run-dir', runDir]);
+    const verTamper = await runQuanti(['compute', '--verify', '--run-dir', runDir]);
     assert.equal(verTamper.status, 1);
     assert.match(verTamper.stdout + verTamper.stderr, /results_hash_mismatch/i);
 
     // Restore results; now mutate the script -> script drift must be caught!
     fs.writeFileSync(resultsPath, originalText, 'utf8');
-    assert.equal(runQuanti(['compute', '--verify', '--run-dir', runDir]).status, 0);
+    assert.equal((await runQuanti(['compute', '--verify', '--run-dir', runDir])).status, 0);
     fs.appendFileSync(pyScript, '\n# unauthorized edit after execution\n', 'utf8');
-    const verDrift = runQuanti(['compute', '--verify', '--run-dir', runDir]);
+    const verDrift = await runQuanti(['compute', '--verify', '--run-dir', runDir]);
     assert.equal(verDrift.status, 1);
     assert.match(verDrift.stdout + verDrift.stderr, /script_hash_mismatch/i);
 
@@ -612,12 +648,12 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
 }, null, 2));
 `, 'utf8');
     const nodeOut = path.join(runDir, 'node-results.json');
-    const nodeRes = runQuanti(['compute', '--script', nodeScript, '--run-dir', runDir, '--out', nodeOut]);
+    const nodeRes = await runQuanti(['compute', '--script', nodeScript, '--run-dir', runDir, '--out', nodeOut]);
     assert.equal(nodeRes.status, 0, `compute node failed: ${nodeRes.stderr}`);
     const nodeDoc = JSON.parse(fs.readFileSync(nodeOut, 'utf8'));
     assert.equal(nodeDoc.results['total-gmv'].value, 46000);
     assert.equal(nodeDoc.computation_trace.runtime, 'node');
-    assert.equal(runQuanti(['compute', '--verify', '--run-dir', runDir, '--out', nodeOut]).status, 0);
+    assert.equal((await runQuanti(['compute', '--verify', '--run-dir', runDir, '--out', nodeOut])).status, 0);
 
     // 3. Guardrails: reject overloaded `provenance` inside results and scalar `metric` override inside series
     const badProvScript = path.join(runDir, 'work', 'bad_prov.mjs');
@@ -626,10 +662,10 @@ import fs from 'node:fs';
 fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
   schema_version: '3.1',
   input: { transformation_version: 'bad-v1' },
-  results: { 'x': { contract_id: 'c1', kind: 'scalar', value: 10, provenance: 'primary' } }
+  results: { 'x': { contract_id: 'c1', kind: 'scalar', value: 10, provenance: 'source' } }
 }));
 `, 'utf8');
-    const badProvRes = runQuanti(['compute', '--script', badProvScript, '--run-dir', runDir, '--out', path.join(runDir, 'bad1.json')]);
+    const badProvRes = await runQuanti(['compute', '--script', badProvScript, '--run-dir', runDir, '--out', path.join(runDir, 'bad1.json')]);
     assert.notEqual(badProvRes.status, 0);
 
     const badSeriesScript = path.join(runDir, 'work', 'bad_series.mjs');
@@ -641,14 +677,14 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
   results: { 's': { contract_id: 'c1', kind: 'series', value: [{ label: 'A', value: 10, metric: 'hack' }] } }
 }));
 `, 'utf8');
-    const badSeriesRes = runQuanti(['compute', '--script', badSeriesScript, '--run-dir', runDir, '--out', path.join(runDir, 'bad2.json')]);
+    const badSeriesRes = await runQuanti(['compute', '--script', badSeriesScript, '--run-dir', runDir, '--out', path.join(runDir, 'bad2.json')]);
     assert.notEqual(badSeriesRes.status, 0);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test('Slice 4B: all 5 reusable stats templates execute cleanly through quanti.mjs compute and pass --verify', () => {
+test('Slice 4B: all 5 reusable stats templates execute cleanly through quanti.mjs compute and pass --verify', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-slice4b-'));
   try {
     const csvPath = path.join(tmp, 'panel.csv');
@@ -668,14 +704,14 @@ test('Slice 4B: all 5 reusable stats templates execute cleanly through quanti.mj
     fs.writeFileSync(csvPath, rows.join('\n') + '\n', 'utf8');
     const runDir = path.join(tmp, 'run');
     fs.mkdirSync(runDir, { recursive: true });
-    assert.equal(runQuanti(['inspect', csvPath, '--output', path.join(runDir, 'data-profile.json')]).status, 0);
-    assert.equal(runQuanti([
+    assert.equal((await runQuanti(['inspect', csvPath, '--output', path.join(runDir, 'data-profile.json')])).status, 0);
+    assert.equal((await runQuanti([
       'normalize', csvPath,
       '--output', path.join(runDir, 'normalized-dataset.jsonl'),
       '--manifest', path.join(runDir, 'dataset-manifest.json'),
       '--source-index', path.join(runDir, 'source-index.json'),
-      '--provenance', 'primary',
-    ]).status, 0);
+      '--provenance', 'source',
+    ])).status, 0);
 
     const tplDir = path.join(ROOT, 'references', 'stats-templates');
     const cases = [
@@ -688,9 +724,9 @@ test('Slice 4B: all 5 reusable stats templates execute cleanly through quanti.mj
     for (const [tplName, extraArgs] of cases) {
       const scriptPath = path.join(tplDir, tplName);
       const outPath = path.join(runDir, `${tplName.replace('.py', '')}-results.json`);
-      const res = runQuanti(['compute', '--script', scriptPath, '--run-dir', runDir, '--out', outPath, '--', ...extraArgs]);
+      const res = await runQuanti(['compute', '--script', scriptPath, '--run-dir', runDir, '--out', outPath, '--', ...extraArgs]);
       assert.equal(res.status, 0, `template ${tplName} failed:\nstdout=${res.stdout}\nstderr=${res.stderr}`);
-      const ver = runQuanti(['compute', '--verify', '--run-dir', runDir, '--out', outPath]);
+      const ver = await runQuanti(['compute', '--verify', '--run-dir', runDir, '--out', outPath]);
       assert.equal(ver.status, 0, `verify failed for ${tplName}:\n${ver.stdout}\n${ver.stderr}`);
     }
   } finally {
@@ -698,10 +734,10 @@ test('Slice 4B: all 5 reusable stats templates execute cleanly through quanti.mj
   }
 });
 
-test('Slice 5: edge cases — zero-Python CSV/TSV/JSONL, boolean flag before positional, retired --scope rejection, full Excel E2E', () => {
+test('Slice 5: edge cases — zero-Python CSV/TSV/JSONL, boolean flag before positional, retired --scope rejection, full Excel E2E', async () => {
   // All subcommands --help exit 0
   for (const sub of ['check', 'render', 'visual-smoke']) {
-    const r = runQuanti([sub, '--help']);
+    const r = await runQuanti([sub, '--help']);
     assert.equal(r.status, 0, `expected exit 0 for ${sub} --help`);
   }
 
@@ -716,16 +752,16 @@ test('Slice 5: edge cases — zero-Python CSV/TSV/JSONL, boolean flag before pos
     const out2 = path.join(tmp, 'p2.json');
     // Also place boolean flag --json BEFORE positional argument!
     const noPyEnv = { ...process.env, QUANTI_PYTHON: '/nonexistent/python-binary' };
-    const r1 = runQuanti(['inspect', '--json', tsvPath, '--output', out1], { env: noPyEnv });
+    const r1 = await runQuanti(['inspect', '--json', tsvPath, '--output', out1], { env: noPyEnv });
     assert.equal(r1.status, 0, `TSV inspect failed without Python: ${r1.stderr}`);
     const p1 = JSON.parse(r1.stdout);
     assert.equal(p1.row_count, 2);
 
-    const r2 = runQuanti(['inspect', jsonlPath, '--output', out2], { env: noPyEnv });
+    const r2 = await runQuanti(['inspect', jsonlPath, '--output', out2], { env: noPyEnv });
     assert.equal(r2.status, 0, `JSONL inspect failed without Python: ${r2.stderr}`);
 
     // 2. Retired --scope rejected clearly
-    const badScope = runQuanti(['normalize', tsvPath, '--output', path.join(tmp, 'x.jsonl'), '--provenance', 'primary', '--scope', 'foo']);
+    const badScope = await runQuanti(['normalize', tsvPath, '--output', path.join(tmp, 'x.jsonl'), '--provenance', 'source', '--scope', 'foo']);
     assert.equal(badScope.status, 2);
     assert.match(badScope.stderr, /--read-scope.*--gap-scope/);
 
@@ -752,27 +788,27 @@ wb.save(${JSON.stringify(xlsxPath)})
     const runDir = path.join(tmp, 'xlsx-run');
     fs.mkdirSync(runDir, { recursive: true });
     const profPath = path.join(runDir, 'data-profile.json');
-    assert.equal(runQuanti(['inspect', xlsxPath, '--sheet', '品牌明细', '--output', profPath, '--outcome', 'gmv', '--group', 'brand']).status, 0);
+    assert.equal((await runQuanti(['inspect', xlsxPath, '--sheet', '品牌明细', '--output', profPath, '--outcome', 'gmv', '--group', 'brand'])).status, 0);
     const prof = JSON.parse(fs.readFileSync(profPath, 'utf8'));
     assert.equal(prof.viability.status, 'ok');
-    assert.equal(prof.header_row, 2);
+    assert.equal(prof.header_row, 3);
 
-    assert.equal(runQuanti([
+    assert.equal((await runQuanti([
       'normalize', xlsxPath,
       '--sheet', '品牌明细',
       '--output', path.join(runDir, 'normalized-dataset.jsonl'),
       '--manifest', path.join(runDir, 'dataset-manifest.json'),
       '--source-index', path.join(runDir, 'source-index.json'),
       '--source-snapshot', prof.snapshot.sha256,
-      '--provenance', 'primary',
-    ]).status, 0);
+      '--provenance', 'source',
+    ])).status, 0);
 
     const tpl = path.join(ROOT, 'references', 'stats-templates', 'grouped_comparison.py');
-    const comp = runQuanti(['compute', '--script', tpl, '--run-dir', runDir, '--', '--group', 'brand', '--metric', 'gmv']);
+    const comp = await runQuanti(['compute', '--script', tpl, '--run-dir', runDir, '--', '--group', 'brand', '--metric', 'gmv']);
     assert.equal(comp.status, 0, `xlsx compute failed: ${comp.stderr}`);
     const resDoc = JSON.parse(fs.readFileSync(path.join(runDir, 'analysis-results.json'), 'utf8'));
     assert.equal(resDoc.results['top-vs-bottom-median-gap'].value, 10000);
-    assert.equal(runQuanti(['compute', '--verify', '--run-dir', runDir]).status, 0);
+    assert.equal((await runQuanti(['compute', '--verify', '--run-dir', runDir])).status, 0);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

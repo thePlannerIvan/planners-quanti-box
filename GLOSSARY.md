@@ -17,7 +17,7 @@ _Avoid_: 普通体检提示、软警告、带病出图
 _Avoid_: 跳过确认直接执行、交互表单确认
 
 **规范去重口径（dedup_policy）**:
-在清洗与多表合并前由人机共同确认的实体主键、去重边界与跨表连接规则，用于消除重复记录混算，同时保留跨品牌或跨批次的独立观测。
+在清洗与多表合并前由人机共同确认的实体主键、去重边界与跨表连接规则，涵盖 `none`、`keep-first`、`keep-last`、`keep-all-tagged`、`error-on-duplicate` 与 `group-entity`（按 `source_group + entity_key` 分组内去重），用于消除同组重复记录混算，同时保留跨品牌或跨批次的独立观测。
 _Avoid_: 自动全行去重、隐式合并、未声明过滤
 
 **来源台账（Source Index）**:
@@ -29,7 +29,7 @@ _Avoid_: 资料目录、引用清单、核查底稿、数据表
 _Avoid_: 指标结果值、结果绑定、口径备注
 
 **计算轨迹（computation_trace）**:
-将定量计算结果绑定到具体输入快照、转换版本与执行逻辑的可复现溯源记录，确保报告中的数值源自确定性计算而非人工抄写；与表征原始材料可信层级的`来源等级（Provenance）`严格分离。
+将定量计算结果绑定到具体输入快照、转换版本与执行逻辑的可复现溯源记录，确保报告中的数值源自确定性计算而非人工抄写；与表征材料证据血统与可引用上限的`来源等级（Provenance）`严格分离。
 _Avoid_: `provenance`、人工口径说明、一次性草稿记录
 
 **候选视图（planned_views）**:
@@ -61,8 +61,8 @@ _Avoid_: 凭感觉抽看、只写总体准确率估算
 _Avoid_: 手工双写报告、直接热修 HTML
 
 **可继承的分析结果（verified_analysis）**:
-经`门禁（Gate）`校验通过后登记回`来源台账（Source Index）`的结构化定量结果与证据集合，显式绑定上游原始 `source_id` 并继承上游`来源等级（Provenance）`上限与全部未读盲区，供下游提案与逐页核查直接承接。
-_Avoid_: 二次摘要（`summary`）、普通二手报告、孤立中间稿
+经`门禁（Gate）`校验通过后登记回`来源台账（Source Index）`（`source-index/3.0.0`）的结构化定量结果与证据集合，签发血统等级 `verified_derived`（若上游混入 `unverified_summary` 则按最差兜底降级为 `unverified_summary`，绝不混源洗白，严禁包含 `unread`/`excluded` 上游），显式绑定可读上游 `source_id` 并跨多层递归继承全部未读盲区，供下游提案与逐页核查直接承接。
+_Avoid_: 无原件摘要（`unverified_summary`）、旧枚举 `primary`/`secondary`/`press`/`summary`、孤立中间稿
 
 **门禁（Gate）**:
 在方案设计、渲染前与交付前执行的确定性阻断检查，全部通过后才放行进入下一步或交付。

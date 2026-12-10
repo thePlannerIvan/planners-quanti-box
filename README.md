@@ -99,10 +99,10 @@ npx skills add https://github.com/thePlannerIvan/planners-quanti-box --skill pla
 
 ### 权威接口、任务分档与方案确认（Plan Sign-off）
 
-- **四件核心产物 + 轻量 `plan.json`**：`source-index.json`（Standard/Deep 必选，`source-index/2.1.0`）→ `dataset-manifest.json` → `analysis-results.json`（脚本直出并绑定`计算轨迹（computation_trace）`哈希）→ 统一 `report-spec.json`（显式落实`事实与判断分离（Fact vs. Judgment Separation）`），经`单源编译（Single-source render）`一次生成 22 种出版级内联 SVG 图表的离线 HTML 与完整 Markdown。
+- **四件核心产物 + 轻量 `plan.json`**：`source-index.json`（Standard/Deep 必选，`source-index/3.0.0`）→ `dataset-manifest.json` → `analysis-results.json`（脚本直出并绑定`计算轨迹（computation_trace）`哈希）→ 统一 `report-spec.json`（显式落实`事实与判断分离（Fact vs. Judgment Separation）`），经`单源编译（Single-source render）`一次生成 22 种出版级内联 SVG 图表的离线 HTML 与完整 Markdown。
 - **任务分档**：`Quick`（单表低风险描述/比较）、`Standard`（多维跨表规范化 + `来源台账（Source Index）` + 正式 HTML）、`Deep`（分类、推断、驱动、因果或预测，加载专项门禁）。
 - **`方案确认（Plan Sign-off）`**：先跑 `quanti.mjs inspect` 完成`数据体检`与`数据可行性检查（Fail-fast viability check）`，对话确认后写 `plan.json`（含一句话确认范围 `confirmation_scope`）并运行 `node scripts/quanti.mjs check <RUN_DIRECTORY> --stage design`。
-- **公共模组解析（`scripts/lib/planners-modules.mjs`）**：本 Skill 仅解析并消费 `planners-fact-check`（负责 `source-index/2.1.0` 数据快照登记与`可继承的分析结果（verified_analysis）`交接），按以下顺序查找（只解析、不自动克隆）：
+- **公共模组解析（`scripts/lib/planners-modules.mjs`）**：本 Skill 仅解析并消费 `planners-fact-check`（负责 `source-index/3.0.0` 数据快照登记与`可继承的分析结果（verified_analysis）`交接），按以下顺序查找（只解析、不自动克隆）：
   1. `$PLANNERS_MODULES_HOME/planners-fact-check`
   2. 祖先目录下的平铺兄弟 `<skills-root>/planners-fact-check` 或 monorepo 分类目录
   3. `$PLANNERS_MODULES_INSTALL_DIR/planners-fact-check` 或 `~/.planners-modules/planners-fact-check`
@@ -141,7 +141,7 @@ planners-quanti-box/
 ### 回归测试
 
 ```bash
-node evals/run.mjs       # 唯一回归总入口（涵盖全部 9 套确定性回归测试）
+node evals/run.mjs       # 唯一回归总入口（涵盖全部 11 套确定性回归测试）
 ```
 
 </details>
