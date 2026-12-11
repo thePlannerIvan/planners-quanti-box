@@ -20,6 +20,7 @@ import {
   renderChartSvg,
 } from './charts.mjs';
 import { CANONICAL_WATERMARK, assembleReport } from './report-assembly.mjs';
+import { checkJudgmentTitleConsistency } from './judgment-consistency.mjs';
 import {
   formatQualiIdentityStatus,
   humanizeQualiEvidenceRole,
@@ -189,11 +190,12 @@ function resolveDerivedSpec(spec, plan) {
 
   const heroJudgment = judgmentMap.get(spec.hero.judgment_id);
   if (!heroJudgment) throw new Error(`Hero references unknown judgment: ${spec.hero.judgment_id}`);
-  if (spec.hero.headline && spec.hero.headline !== heroJudgment.title) {
-    throw new Error('Hero headline must match its referenced judgment title.');
-  }
   if (spec.hero.action_status && spec.hero.action_status !== heroJudgment.action_status) {
     throw new Error('Hero action_status must match its referenced judgment.');
+  }
+  const titleConsistency = checkJudgmentTitleConsistency(spec);
+  if (!titleConsistency.valid) {
+    throw new Error(titleConsistency.errors.join('；'));
   }
 
   const hero = {
@@ -205,9 +207,6 @@ function resolveDerivedSpec(spec, plan) {
     conclusions: (spec.hero.conclusions ?? []).map((c, idx) => {
       const cj = judgmentMap.get(c.judgment_id);
       if (!cj) throw new Error(`Conclusion ${idx + 1} references unknown judgment: ${c.judgment_id}`);
-      if (c.title && c.title !== cj.title) {
-        throw new Error(`Conclusion title must match judgment ${c.judgment_id}.`);
-      }
       return { ...c, title: c.title ?? cj.title };
     }),
   };
@@ -221,9 +220,6 @@ function resolveDerivedSpec(spec, plan) {
   const sections = (spec.sections ?? []).map((s) => {
     const sj = judgmentMap.get(s.judgment_id);
     if (!sj) throw new Error(`Section ${s.id} references unknown judgment: ${s.judgment_id}`);
-    if (s.title && s.title !== sj.title) {
-      throw new Error(`Section ${s.id} title must match judgment ${s.judgment_id}.`);
-    }
     const factRefs = s.fact_refs ?? sj.fact_refs;
     for (const fid of factRefs) {
       if (!factMap.has(fid)) throw new Error(`Section ${s.id} references unknown fact: ${fid}`);
@@ -261,6 +257,40 @@ function renderMdTable(headers, rows) {
   const sepLine = `| ${headers.map(() => '---').join(' | ')} |`;
   const bodyLines = rows.map((r) => `| ${r.map(escMdCell).join(' | ')} |`);
   return [headerLine, sepLine, ...bodyLines].join('\n');
+}
+
+export function formatReadingGuide(guide) {
+  if (guide === null || guide === undefined) return null;
+  if (typeof guide === 'string') {
+    const trimmed = guide.trim();
+    return trimmed || null;
+  }
+  if (typeof guide === 'object' && !Array.isArray(guide)) {
+    const parts = [guide.focus, guide.comparison, guide.signal]
+      .map((v) => String(v ?? '').trim().replace(/[。；;]+$/, ''))
+      .filter(Boolean);
+    if (parts.length === 0) return null;
+    return `${parts.join('；')}。`;
+  }
+  return null;
+}
+
+function collectSectionEvidenceRefs(section, factMap) {
+  const seen = new Set();
+  const out = [];
+  const add = (refs) => {
+    if (!Array.isArray(refs)) return;
+    for (const eid of refs) {
+      if (!eid || seen.has(eid)) continue;
+      seen.add(eid);
+      out.push(eid);
+    }
+  };
+  for (const fid of section.fact_refs ?? []) {
+    add(factMap.get(fid)?.evidence_refs);
+  }
+  add(section.evidence_refs);
+  return out;
 }
 
 function renderQualiQuotesMd(evidenceRefs, qualiEvidence) {
@@ -379,25 +409,23 @@ export function renderMarkdown(spec, metrics, results, plan = null, options = {}
         if (f.limitations?.length) {
           lines.push(`- **证据局限**：${f.limitations.map((l) => plainText(l)).join('；')}`);
         }
-        if (f.evidence_refs?.length) {
-          lines.push('- **定性原音证据**：', ...renderQualiQuotesMd(f.evidence_refs, qualiEvidence));
-        }
       }
     }
 
-    if (section.evidence_refs?.length) {
-      lines.push('', '### 章节定性原音佐证', '', ...renderQualiQuotesMd(section.evidence_refs, qualiEvidence).map((line) => line.replace(/^  /, '')));
+    const sectionEvidenceIds = collectSectionEvidenceRefs(section, factMap);
+    if (sectionEvidenceIds.length) {
+      lines.push('', '### 定性原音证据', '', ...renderQualiQuotesMd(sectionEvidenceIds, qualiEvidence).map((line) => line.replace(/^  /, '')));
     }
 
     for (const rawChart of section.charts ?? []) {
       const chart = hydrateChart(rawChart, results);
       const heads = chartTableHeads(chart);
       const rows = chartTableRows(chart, resolveDatum);
+      const guideLine = formatReadingGuide(chart.reading_guide);
       lines.push('', `#### 图表：${plainText(chart.title)}`);
       if (chart.subtitle) lines.push('', plainText(chart.subtitle));
+      if (guideLine) lines.push('', `**怎么看**：${plainText(guideLine)}`);
       lines.push(
-        '',
-        `**怎么看**：1) ${plainText(chart.reading_guide.focus)} 2) ${plainText(chart.reading_guide.comparison)} 3) ${plainText(chart.reading_guide.signal)}`,
         '',
         renderMdTable(heads, rows),
         '',
@@ -478,9 +506,12 @@ export function renderHtmlContent(spec, metrics, results, plan = null, options =
     const heads = chartTableHeads(chart);
     const rows = chartTableRows(chart, resolveDatum);
     const tableHtml = renderHtmlTable(heads, rows, { resolveCells: false });
-    const guide = chart.reading_guide;
+    const guideLine = formatReadingGuide(chart.reading_guide);
+    const guideHtml = guideLine
+      ? `<p class="chart-reading-guide" aria-label="读图要点"><b>读图要点：</b>${htmlText(guideLine)}</p>`
+      : '';
     const valueFingerprint = sha256(JSON.stringify(extractChartValues(chart.type, chart.data)));
-    return `<figure class="chart-card" data-chart-id="chart-${index}" data-chart-type="${esc(chart.type)}" data-view-id="${esc(chart.view_id)}" data-render-values-sha256="${valueFingerprint}"><figcaption><span>${esc(chart.kicker ?? 'DATA VIEW')}</span><h3>${htmlText(chart.title)}</h3>${chart.subtitle ? `<p>${htmlText(chart.subtitle)}</p>` : ''}<div class="chart-reading-guide" aria-label="读图指引"><b>怎么看</b><ol><li>${htmlText(guide.focus)}</li><li>${htmlText(guide.comparison)}</li><li>${htmlText(guide.signal)}</li></ol></div></figcaption><div class="chart-tools" aria-label="图表导出工具"><button type="button" data-action="copy-data">复制数据</button><button type="button" data-action="download-csv">下载 CSV</button><button type="button" data-action="download-svg">下载 SVG</button><span class="tool-status" aria-live="polite"></span></div>${svg}<details class="data-table"><summary>查看图表数据</summary>${tableHtml}</details><p class="chart-source">来源：${htmlText(chart.source)} · 分母：${htmlText(chart.denominator)}</p>${chart.note ? `<p class="chart-note">${htmlText(chart.note)}</p>` : ''}</figure>`;
+    return `<figure class="chart-card" data-chart-id="chart-${index}" data-chart-type="${esc(chart.type)}" data-view-id="${esc(chart.view_id)}" data-render-values-sha256="${valueFingerprint}"><figcaption><div class="chart-eyebrow"><span class="tag-bar" aria-hidden="true"></span><span>${esc(chart.kicker ?? '分析视图')}</span></div><h3>${htmlText(chart.title)}</h3>${chart.subtitle ? `<p class="chart-sub">${htmlText(chart.subtitle)}</p>` : ''}${guideHtml}</figcaption><div class="svg-box">${svg}</div><div class="chart-foot"><div class="chart-meta"><span class="chart-source">来源：${htmlText(chart.source)} · 分母：${htmlText(chart.denominator)}</span>${chart.note ? `<span class="chart-note">${htmlText(chart.note)}</span>` : ''}</div><div class="chart-tools" aria-label="图表数据与导出"><button type="button" class="chart-foot-link" data-action="toggle-table" aria-expanded="false">查看数据表</button><button type="button" class="chart-foot-link" data-action="copy-data">复制数据</button><button type="button" class="chart-foot-link" data-action="download-csv">下载 CSV</button><button type="button" class="chart-foot-link" data-action="download-svg">下载 SVG</button><span class="tool-status" aria-live="polite"></span></div></div><details class="data-table"><summary>查看数据表（${rows.length} 行）</summary>${tableHtml}</details></figure>`;
   }
 
   const meta = Object.entries(spec.meta ?? {}).map(([k, v]) => `<span><b>${esc(k)}</b>${htmlText(v)}</span>`).join('');
@@ -503,41 +534,76 @@ export function renderHtmlContent(spec, metrics, results, plan = null, options =
     const counterList = (j.counterevidence ?? []).map((ce) => `<li>${htmlText(ce)}</li>`).join('');
     const judgmentBlock = `<div class="judgment-card" data-judgment-id="${esc(j.judgment_id)}" data-claim-status="${esc(j.claim_status)}" data-action-status="${esc(j.action_status)}"><div class="judgment-head"><span class="${claimBadgeCls}">${esc(jClaimLabel)}</span><span class="action-pill" data-action-status="${esc(j.action_status)}">${esc(jActionLabel)}</span></div><div class="judgment-grid"><p class="judgment-item judgment-interpretation"><b>业务解读</b>${htmlText(j.interpretation)}</p><p class="judgment-item judgment-decision"><b>决策改变</b>${htmlText(j.decision_change)}</p></div>${j.action ? `<p class="judgment-action"><b>建议行动</b>${htmlText(j.action)}</p>` : ''}<div class="judgment-counterevidence"><b>反证与竞争解释</b><ul>${counterList}</ul></div><p class="judgment-limitation"><b>局限与边界</b>${htmlText(j.limitation)}</p></div>`;
 
-    const factsHtml = (section.fact_refs ?? []).map((fid) => {
+    const factRefs = section.fact_refs ?? [];
+    const factsHtml = factRefs.map((fid) => {
       const f = factMap.get(fid);
       const fTypeLabel = FACT_TYPE_LABELS[f.type] ?? f.type;
       const fRobustLabel = ROBUSTNESS_LABELS[f.robustness_status] ?? f.robustness_status;
       const limHtml = f.limitations?.length ? `<p class="evidence">证据局限：${f.limitations.map((l) => htmlText(l)).join('；')}</p>` : '';
-      const evHtml = f.evidence_refs?.length
-        ? renderQualiQuotesHtml(f.evidence_refs, qualiEvidence, { heading: '定性原音证据（源自已验证定性分析）' })
-        : '';
-      return `<article class="finding" data-fact-id="${esc(f.fact_id)}" data-finding-id="${esc(f.fact_id)}"><div class="finding-head"><span class="badge ${esc(f.type)}">${esc(fTypeLabel)}</span><span class="confidence">${esc(fRobustLabel)}</span></div><h3>${htmlText(f.title)}</h3><p>${htmlText(f.text)}</p>${f.source ? `<p class="evidence">数据来源：${htmlText(f.source)}</p>` : ''}${limHtml}${evHtml}</article>`;
+      return `<article class="finding" data-fact-id="${esc(f.fact_id)}" data-finding-id="${esc(f.fact_id)}"><div class="finding-head"><span class="badge ${esc(f.type)}">${esc(fTypeLabel)}</span><span class="confidence">${esc(fRobustLabel)}</span></div><h3>${htmlText(f.title)}</h3><p>${htmlText(f.text)}</p>${f.source ? `<p class="evidence">数据来源：${htmlText(f.source)}</p>` : ''}${limHtml}</article>`;
     }).join('');
+    const factsFoldHtml = factRefs.length
+      ? `<details class="fold fold-facts"><summary>展开 ${factRefs.length} 条支撑事实与检验明细</summary><div class="finding-list">${factsHtml}</div></details>`
+      : '';
 
-    const sectionEvidenceHtml = section.evidence_refs?.length
-      ? renderQualiQuotesHtml(section.evidence_refs, qualiEvidence, { heading: '章节定性原音佐证（源自已验证定性分析）' })
+    const sectionEvidenceIds = collectSectionEvidenceRefs(section, factMap);
+    const sectionEvidenceHtml = sectionEvidenceIds.length
+      ? `<details class="fold fold-evidence"><summary>展开 ${sectionEvidenceIds.length} 条跨箱核验定性原音证据</summary>${renderQualiQuotesHtml(sectionEvidenceIds, qualiEvidence, { heading: '跨箱核验定性原音证据（源自已验证定性分析）' })}</details>`
       : '';
 
     const chartsHtml = (section.charts ?? []).map((c) => renderChart(c, ++chartIndex)).join('');
-    const tableHtml = section.table
+    const tableInnerHtml = section.table
       ? renderHtmlTable(section.table.columns, section.table.rows, {
         resolveCells: true,
         caption: section.table.title ?? null,
         note: section.table.note ?? null,
       })
       : '';
+    const tableFoldHtml = section.table
+      ? `<details class="fold fold-table"><summary>展开数据表：${section.table.title ? htmlText(section.table.title) : '章节明细数据表'}</summary>${tableInnerHtml}</details>`
+      : '';
 
-    return `<section id="${esc(section.id)}" data-judgment-id="${esc(section.judgment_id)}" class="${section.appendix ? 'appendix' : ''}"><div class="section-number">${section.appendix ? '附录' : String(index + 1).padStart(2, '0')}</div><h2>${htmlText(section.title)}</h2>${section.lede ? `<p class="lede">${htmlText(section.lede)}</p>` : ''}${judgmentBlock}<div class="finding-list">${factsHtml}</div>${sectionEvidenceHtml}${chartsHtml}${tableHtml}</section>`;
+    return `<section id="${esc(section.id)}" tabindex="-1" data-judgment-id="${esc(section.judgment_id)}" class="${section.appendix ? 'appendix' : ''}"><div class="section-number">${section.appendix ? '附录' : String(index + 1).padStart(2, '0')}</div><h2>${htmlText(section.title)}</h2>${section.lede ? `<p class="lede">${htmlText(section.lede)}</p>` : ''}${judgmentBlock}${chartsHtml}${factsFoldHtml}${sectionEvidenceHtml}${tableFoldHtml}</section>`;
   }).join('');
 
   const methodsHtml = methodology.map((m) => (
-    `<details><summary>${htmlText(m.title)}</summary><div>${Array.isArray(m.content) ? list(m.content, htmlText) : `<p>${htmlText(m.content)}</p>`}</div></details>`
+    `<details class="fold fold-method"><summary>${htmlText(m.title)}</summary><div>${Array.isArray(m.content) ? list(m.content, htmlText) : `<p>${htmlText(m.content)}</p>`}</div></details>`
   )).join('');
 
   const actionBlock = `<div class="hero-action" data-action-status="${esc(hero.action_status)}"><span class="action-pill" data-action-status="${esc(hero.action_status)}">${esc(ACTION_LABELS[hero.action_status] ?? hero.action_status)}</span><span>${hero.action ? htmlText(hero.action) : htmlText(hero.answer)}</span></div>`;
   const watermark = String(options?.watermark ?? CANONICAL_WATERMARK).trim();
 
-  return `<header class="topbar"><div class="brand"><span class="brand-mark" aria-hidden="true"></span>定量决策分析</div><nav>${sections.filter((s) => !s.appendix).map((s) => `<a href="#${esc(s.id)}">${esc(s.nav ?? s.title)}</a>`).join('')}</nav><div class="personal-watermark" aria-label="作者水印">${esc(watermark)}</div></header><main><section class="hero" data-judgment-id="${esc(hero.judgment_id)}"><div class="meta">${meta}</div><p class="eyebrow">${esc(hero.eyebrow ?? '定量决策分析')}</p><h1>${htmlText(hero.headline)}</h1><p class="answer">${htmlText(hero.answer)}</p><ul class="hero-evidence">${hero.evidence.map((v) => `<li>${htmlText(v)}</li>`).join('')}</ul>${actionBlock}<div class="conclusion-links">${conclusions}</div>${kpis ? `<div class="kpis">${kpis}</div>` : ''}${hero.limitation ? `<aside class="limitation"><b>重要边界</b>${htmlText(hero.limitation)}</aside>` : ''}</section>${sectionsHtml}<section id="method" class="method"><div class="section-number">方法与边界</div><h2>数据、口径与复算</h2>${methodsHtml}</section>${spec.next_steps?.length ? `<section class="next"><div class="section-number">后续行动</div><h2>下一步</h2>${list(spec.next_steps, htmlText)}</section>` : ''}</main><footer>${htmlText(spec.footer ?? '本报告由已审核的判断与聚合结果生成。')}</footer>`;
+  const stripRedundantTocPrefix = (rawLabel, sectionNum, isAppendix) => {
+    const label = String(rawLabel ?? '').trim();
+    if (!label) return label;
+    const stripped = isAppendix
+      ? label.replace(/^\s*附录\s*[:：·.\-—]?\s*/, '')
+      : label.replace(new RegExp(`^\\s*0?${sectionNum}(?:\\s+|\\s*[.、:：·]\\s*)`), '');
+    return stripped.trim() ? stripped.trim() : label;
+  };
+
+  let mainSectionNum = 0;
+  const tocItems = [
+    { id: 'hero-summary', num: '00', label: '核心结论' },
+    ...sections.map((s) => {
+      if (s.appendix) return { id: s.id, num: '附', label: stripRedundantTocPrefix(plainText(s.nav ?? s.title), 0, true) };
+      mainSectionNum += 1;
+      return {
+        id: s.id,
+        num: String(mainSectionNum).padStart(2, '0'),
+        label: stripRedundantTocPrefix(plainText(s.nav ?? s.title), mainSectionNum, false),
+      };
+    }),
+    { id: 'method', num: '注', label: '方法与口径' },
+    ...(spec.next_steps?.length ? [{ id: 'next-steps', num: '→', label: '后续行动' }] : []),
+  ];
+  const tocListHtml = tocItems.map((item, idx) => (
+    `<li><a class="toc-link${idx === 0 ? ' is-active' : ''}"${idx === 0 ? ' aria-current="true"' : ''} href="#${esc(item.id)}"><span class="toc-num">${esc(item.num)}</span><span class="toc-text">${esc(item.label)}</span></a></li>`
+  )).join('');
+
+  const tocRailHtml = `<aside class="toc-rail" id="reportToc" aria-label="报告目录"><button class="toc-toggle" type="button" aria-expanded="false" aria-controls="tocNav"><span class="toc-toggle-label">目录导航</span><span class="toc-toggle-chevron" aria-hidden="true">▾</span></button><div class="toc-head" aria-hidden="true">目录导航</div><nav id="tocNav" class="toc-nav" aria-label="章节跳转"><ol class="toc-list">${tocListHtml}</ol></nav></aside>`;
+
+  return `<header class="report-masthead"><div class="masthead-inner"><div class="brand"><span class="brand-mark" aria-hidden="true"></span>定量决策分析</div><div class="personal-watermark" aria-label="作者水印">${esc(watermark)}</div></div></header><div class="briefing-layout">${tocRailHtml}<main class="briefing-main"><section id="hero-summary" tabindex="-1" class="hero" data-judgment-id="${esc(hero.judgment_id)}"><div class="hero-top"><p class="eyebrow">${esc(hero.eyebrow ?? '定量决策分析')}</p>${meta ? `<div class="meta">${meta}</div>` : ''}</div><h1>${htmlText(hero.headline)}</h1><p class="answer">${htmlText(hero.answer)}</p><ul class="hero-evidence">${hero.evidence.map((v) => `<li>${htmlText(v)}</li>`).join('')}</ul>${actionBlock}${kpis ? `<div class="kpis">${kpis}</div>` : ''}<div class="conclusion-links">${conclusions}</div>${hero.limitation ? `<aside class="limitation"><b>重要边界</b>${htmlText(hero.limitation)}</aside>` : ''}</section>${sectionsHtml}<section id="method" tabindex="-1" class="method"><div class="section-number">方法与边界</div><h2>数据、口径与复算</h2>${methodsHtml}</section>${spec.next_steps?.length ? `<section id="next-steps" tabindex="-1" class="next"><div class="section-number">后续行动</div><h2>下一步</h2>${list(spec.next_steps, htmlText)}</section>` : ''}</main></div><footer class="report-footer"><div class="footer-inner">${htmlText(spec.footer ?? '本报告由已审核的判断与聚合结果生成。')}</div></footer>`;
 }
 
 /**

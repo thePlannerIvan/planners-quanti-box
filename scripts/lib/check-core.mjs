@@ -20,8 +20,15 @@ import { verifyComputationTrace } from './compute-core.mjs';
 import { invokeFactCheck, resolveFactCheckCli } from './fact-check-client.mjs';
 import { computeProvenanceCeiling, normalizeProvenance } from './provenance.mjs';
 import { extractChartValues, FORBIDDEN_POINT_KEYS } from './charts.mjs';
-import { compileReportArtifacts } from './render-core.mjs';
+import { checkJudgmentTitleConsistency } from './judgment-consistency.mjs';
+import { compileReportArtifacts, formatReadingGuide } from './render-core.mjs';
 import { resolveQualiEvidenceRefs } from './quali-evidence.mjs';
+import {
+  REPAIR_ARTIFACT_ROLES,
+  safeRealpath,
+  sha256FileSync,
+  validateRepairedLineageInSourceIndex,
+} from './repaired-lineage.mjs';
 import { validateReportHtml } from './report-assembly.mjs';
 import { loadAndValidateSchema } from './schema.mjs';
 
@@ -117,6 +124,95 @@ function isSkippedCoverage(status) {
   return status === 'unread' || status === 'excluded';
 }
 
+function validateRepairedLineage(runDir, siDoc, siPath, manifest, record) {
+  const manifestRepairedById = new Map();
+  for (const inp of manifest?.inputs ?? []) {
+    if (inp && typeof inp === 'object' && inp.repaired_from) {
+      manifestRepairedById.set(inp.source_id, inp);
+    }
+  }
+
+  const siRes = siDoc && siPath
+    ? validateRepairedLineageInSourceIndex(siDoc, siPath)
+    : { errors: [], repairedSources: [] };
+
+  const repairedIds = new Set([...siRes.repairedSources, ...manifestRepairedById.keys()]);
+  if (repairedIds.size === 0) return;
+
+  let anyFailure = false;
+  const fail = (code, name, detail) => {
+    anyFailure = true;
+    record(code, name, false, detail);
+  };
+
+  for (const e of siRes.errors) {
+    fail(e.code, e.code, e.message);
+  }
+
+  const sourcesById = new Map((siDoc?.sources ?? []).map((s) => [s.source_id, s]));
+  for (const [sourceId, mfInput] of manifestRepairedById.entries()) {
+    const mfRf = mfInput.repaired_from;
+    const missingMf = ['path', 'sha256', 'repaired_path', 'repaired_sha256', 'script', 'script_sha256', 'log', 'log_sha256', 'summary']
+      .filter((k) => isBlank(mfRf[k]));
+    if (missingMf.length > 0) {
+      fail('repaired_from_incomplete', 'repaired_from manifest metadata complete', `来源 ${sourceId} 的 dataset-manifest repaired_from 缺少字段：${missingMf.join(', ')}`);
+      continue;
+    }
+
+    if (siDoc) {
+      const siEntry = sourcesById.get(sourceId) ?? null;
+      if (!siEntry) {
+        fail('repaired_origin_missing', 'repaired_from source registered in source-index.json', `dataset-manifest.json 中声明了 repaired_from 的来源 ${sourceId} 未在 source-index.json 中登记`);
+        continue;
+      }
+      const artifacts = Array.isArray(siEntry.audit_layer?.analysis_artifacts) ? siEntry.audit_layer.analysis_artifacts : [];
+      const byRole = new Map(artifacts.filter((a) => a && typeof a === 'object').map((a) => [a.role, a]));
+      const mismatches = [];
+      if (siEntry.origin?.sha256 && siEntry.origin.sha256 !== mfRf.sha256) mismatches.push('raw_sha256');
+      if (byRole.get(REPAIR_ARTIFACT_ROLES.WORKING_FILE)?.sha256 && byRole.get(REPAIR_ARTIFACT_ROLES.WORKING_FILE).sha256 !== mfRf.repaired_sha256) mismatches.push('repaired_sha256');
+      if (byRole.get(REPAIR_ARTIFACT_ROLES.SCRIPT)?.sha256 && byRole.get(REPAIR_ARTIFACT_ROLES.SCRIPT).sha256 !== mfRf.script_sha256) mismatches.push('script_sha256');
+      if (byRole.get(REPAIR_ARTIFACT_ROLES.LOG)?.sha256 && byRole.get(REPAIR_ARTIFACT_ROLES.LOG).sha256 !== mfRf.log_sha256) mismatches.push('log_sha256');
+      if (mismatches.length > 0) {
+        fail(
+          'repaired_from_audit_layer_mismatch',
+          'repaired_from hashes agree between source-index.json and dataset-manifest.json',
+          `来源 ${sourceId} 的 repaired_from 哈希在 source-index.json 与 dataset-manifest.json 间不一致：${mismatches.join(', ')}`,
+        );
+      }
+    } else {
+      const checkManifestFile = (relPath, expectedSha, missingCode, hashCode, label, requireNonEmpty = false) => {
+        const abs = path.resolve(runDir, String(relPath));
+        if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+          fail(missingCode, `${label} exists on disk`, `来源 ${sourceId} 的 ${label} 不存在：${relPath}`);
+          return null;
+        }
+        if (requireNonEmpty && fs.readFileSync(abs, 'utf8').trim().length === 0) {
+          fail('repaired_log_empty', `${label} is non-empty`, `来源 ${sourceId} 的 ${label} 为空：${relPath}`);
+        } else if (sha256FileSync(abs) !== expectedSha) {
+          fail(hashCode, `${label} SHA-256 intact`, `来源 ${sourceId} 的 ${label} 哈希漂移：${relPath}`);
+        }
+        return abs;
+      };
+      const absRaw = checkManifestFile(mfRf.path, mfRf.sha256, 'repaired_origin_missing', 'repaired_origin_hash_mismatch', '未改动脏原件');
+      const absWorking = checkManifestFile(mfRf.repaired_path, mfRf.repaired_sha256, 'repaired_working_file_missing', 'repaired_working_file_hash_mismatch', '修复工作文件');
+      if (absRaw && absWorking && safeRealpath(absRaw) === safeRealpath(absWorking)) {
+        fail('repaired_origin_in_place_mutation', 'repaired_from raw original and working file are distinct', `来源 ${sourceId} 的未改动脏原件与修复工作文件指向同一路径`);
+      }
+      checkManifestFile(mfRf.script, mfRf.script_sha256, 'repaired_script_missing', 'repaired_script_hash_mismatch', '修复脚本');
+      checkManifestFile(mfRf.log, mfRf.log_sha256, 'repaired_log_missing', 'repaired_log_hash_mismatch', '修复日志', true);
+    }
+  }
+
+  if (!anyFailure) {
+    record(
+      'repaired_from_integrity',
+      'all repaired_from raw origins, repair scripts, and repair logs verified intact',
+      true,
+      `${repairedIds.size} 条修复溯源血统已核验`,
+    );
+  }
+}
+
 export { extractChartValues };
 
 export function findForbiddenSeriesBindings(value, at = 'value') {
@@ -137,8 +233,11 @@ export function findForbiddenSeriesBindings(value, at = 'value') {
 /**
  * 扫描正文文本中绕过 {{metric:*}} 占位符的手写裸数字。
  * 干净豁免：{{metric:*}} 占位符、日期/年份/自然月/月区间/季度、序数（第N轮/步）、
- * 分位标签（P50/P90）、Top N、阶段/版本标签（Stage 3/v3.1/D7/L1）与字母前导标识符。
+ * 分位标签（P50/P90）、Top N、阶段/版本标签（Stage 3/v3.1/D7/L1）、字母前导标识符
+ * 与严格大写且排除数量前后缀的非度量产品技术规格 token（2K/4K/8K、2D/3D/4D、2G-6G、720P-2160P）。
  */
+const PRODUCT_SPEC_TOKEN_RE = /(?<![\d.,¥$€£+\-A-Za-z_])(?<![¥$€£][ \t]+)(?<!\b(?:RMB|USD|CNY|EUR|HKD|rmb|usd|cny|eur|hkd)[ \t]+)(?<!(?:约|近|超|达|破|共|满|流失|新增|覆盖|累计|重)[ \t]*)(?:(?:2|4|8)K|(?:2|3|4)D|(?:2|3|4|5|6)G|(?:720|1080|1440|2160)P)(?!(?:\.\d|[\d%+A-Za-z_]|[ \t]*(?:人|条|篇|次|个|名|笔|单|份|件|位|块|万|评论|样本|用户|订单|帖子|好评|差评|元(?![气旦素]))))/g;
+
 export function findUnboundProseNumbers(text) {
   if (isBlank(text)) return [];
   let s = String(text);
@@ -163,12 +262,13 @@ export function findUnboundProseNumbers(text) {
   s = s.replace(/第\s*\d+\s*(?:轮|步|阶段|名|位|类|层|章|节|期|季|季度|周|天|月|年|组|项|条|次|梯队|批)/g, ' ');
   s = s.replace(/(?:^|\n)\s*\d+[.、)]\s+/g, ' ');
 
-  // 6. Statistical / domain labels & technical codes (P50, P90, Top 3, Stage 3, D7, D30, L1, v3.1, 4A, 3C, B2B)
+  // 6. Statistical / domain labels, technical codes & tightly bounded non-metric product spec tokens
   s = s.replace(/\bP(?:[1-9]\d?|99)(?:\.\d+)?\b/g, ' ');
   s = s.replace(/\b(?:Top|Bottom)\s*\d+\b/gi, ' ');
   s = s.replace(/\b(?:CP\d+|Stage\s*\d+|L[1-4]|T[+-]\d+|D\d{1,3}|v\d+(?:\.\d+)*)\b/gi, ' ');
   s = s.replace(/\b(?:4A|3C|2B|2C|B2B|B2C|O2O)\b/gi, ' ');
   s = s.replace(/\b[A-Za-z_][A-Za-z0-9_-]*\d[A-Za-z0-9_-]*\b/g, ' ');
+  s = s.replace(PRODUCT_SPEC_TOKEN_RE, ' ');
 
   const found = [];
   for (const m of s.matchAll(/\d[\d,]*(?:\.\d+)?/g)) {
@@ -221,6 +321,7 @@ function collectNormalizedRowIds(runDir, manifest) {
       if (!trimmed) continue;
       try {
         const obj = JSON.parse(trimmed);
+        if (obj && typeof obj.record_id === 'string') ids.add(obj.record_id);
         if (obj && typeof obj.row_id === 'string') ids.add(obj.row_id);
       } catch {
         // Ignore non-JSON lines if any
@@ -244,6 +345,7 @@ async function validateSourceIndex(runDir, manifest, plan, options, record, warn
         'Standard/Deep 档必须通过 quanti.mjs normalize 生成 source-index.json',
       );
     }
+    validateRepairedLineage(runDir, null, null, manifest, record);
     return null;
   }
 
@@ -290,6 +392,7 @@ async function validateSourceIndex(runDir, manifest, plan, options, record, warn
         ? realErrors.map((e) => `[${e.code}] ${e.message}`).join('；')
         : (valProc.stderr || valProc.stdout || `exit ${valProc.status}`).trim();
       record('source_index_invalid', 'source-index.json conforms to source-index/3.0.0', false, detail);
+      validateRepairedLineage(runDir, siDoc, siPath, manifest, record);
       return null;
     }
   } else {
@@ -339,6 +442,8 @@ async function validateSourceIndex(runDir, manifest, plan, options, record, warn
     );
   }
 
+  validateRepairedLineage(runDir, siDoc, siPath, manifest, record);
+
   return siDoc;
 }
 
@@ -381,9 +486,13 @@ function validateClassificationGate(runDir, plan, spec, manifest, record) {
   const inconsistentRows = [];
   for (const round of audit.review_rounds) {
     for (const row of round.sampled_rows) {
+      const sampleKey = row.record_id ?? row.row_id;
+      if (row.record_id && row.row_id && row.record_id !== row.row_id) {
+        inconsistentRows.push(`round${round.round}:${sampleKey} (record_id=${row.record_id} 与 row_id=${row.row_id} 不一致)`);
+      }
       const expectedAgreed = row.initial_label === row.reviewed_label;
       if (row.agreed !== expectedAgreed) {
-        inconsistentRows.push(`round${round.round}:${row.row_id} (${row.initial_label} vs ${row.reviewed_label}, agreed=${row.agreed})`);
+        inconsistentRows.push(`round${round.round}:${sampleKey} (${row.initial_label} vs ${row.reviewed_label}, agreed=${row.agreed})`);
       }
     }
   }
@@ -394,22 +503,23 @@ function validateClassificationGate(runDir, plan, spec, manifest, record) {
     inconsistentRows.length ? `抽样行 agreed 与标签是否一致矛盾：${inconsistentRows.join('; ')}` : '',
   );
 
-  // Verify every sampled row_id exists in real normalized dataset (when dataset-manifest.json exists)
+  // Verify every sampled record_id / row_id exists in real normalized dataset (when dataset-manifest.json exists)
   const realRowIds = collectNormalizedRowIds(runDir, manifest);
   if (realRowIds && realRowIds.size > 0) {
     const unknownRowIds = [];
     for (const round of audit.review_rounds) {
       for (const row of round.sampled_rows) {
-        if (!realRowIds.has(row.row_id)) {
-          unknownRowIds.push(`round${round.round}:${row.row_id}`);
+        const sampleKey = row.record_id ?? row.row_id;
+        if (!realRowIds.has(sampleKey)) {
+          unknownRowIds.push(`round${round.round}:${sampleKey}`);
         }
       }
     }
     record(
       'classification_unknown_row_id',
-      'all classification sampled_rows bind real normalized row_ids',
+      'all classification sampled_rows bind real normalized record_ids/row_ids',
       unknownRowIds.length === 0,
-      unknownRowIds.length ? `classification-audit.json 引用了规范化表中不存在的 row_id：${unknownRowIds.join(', ')}` : '',
+      unknownRowIds.length ? `classification-audit.json 引用了规范化表中不存在的 record_id/row_id：${unknownRowIds.join(', ')}` : '',
     );
   }
 
@@ -874,6 +984,22 @@ export async function checkRun(runDirInput, options = {}) {
     }
 
     // Unified report-spec checks (Gates 3b, 4, 5, 6, 8)
+    if (!spec && exists('report-spec.json')) {
+      try {
+        const rawSpec = readJson('report-spec.json');
+        const fallbackTitleConsistency = checkJudgmentTitleConsistency(rawSpec);
+        if (!fallbackTitleConsistency.valid) {
+          record(
+            'judgment_title_consistency',
+            'hero, conclusions, and sections anchor cleanly to judgments[] without status, metric, or direction drift',
+            false,
+            fallbackTitleConsistency.errors.join('；'),
+          );
+        }
+      } catch {
+        // Ignore unparseable JSON; already reported by report-spec.json_schema
+      }
+    }
     if (spec && results && plan) {
       const resultIds = new Set(Object.keys(results.results));
       const contractIds = new Set(plan.metric_contracts.map((m) => m.contract_id));
@@ -1031,33 +1157,15 @@ export async function checkRun(runDirInput, options = {}) {
         badTargets.join(', '),
       );
 
-      const titleDrift = [];
-      const heroJ = judgmentMap.get(spec.hero.judgment_id);
-      if (heroJ) {
-        if (spec.hero.headline && spec.hero.headline !== heroJ.title) {
-          titleDrift.push(`hero.headline 与 judgments.${heroJ.judgment_id}.title 不一致`);
-        }
-        if (spec.hero.action_status && spec.hero.action_status !== heroJ.action_status) {
-          titleDrift.push(`hero.action_status 与 judgments.${heroJ.judgment_id}.action_status 不一致`);
-        }
-      }
-      for (const c of spec.hero.conclusions) {
-        const cj = judgmentMap.get(c.judgment_id);
-        if (cj && c.title && c.title !== cj.title) {
-          titleDrift.push(`conclusion(${c.judgment_id}).title 与 judgment.title 不一致`);
-        }
-      }
-      for (const s of spec.sections) {
-        const sj = judgmentMap.get(s.judgment_id);
-        if (sj && s.title && s.title !== sj.title) {
-          titleDrift.push(`section(${s.id}).title 与 judgments.${sj.judgment_id}.title 不一致`);
-        }
+      const titleConsistency = checkJudgmentTitleConsistency(spec);
+      for (const w of titleConsistency.warnings) {
+        warnings.push(w);
       }
       record(
         'judgment_title_consistency',
-        'explicit hero/section titles match judgments[] without drift',
-        titleDrift.length === 0,
-        titleDrift.join('；'),
+        'hero, conclusions, and sections anchor cleanly to judgments[] without status, metric, or direction drift',
+        titleConsistency.valid,
+        titleConsistency.errors.join('；'),
       );
 
       // Gate 4: Unbound raw prose numbers & {{metric:*}} token validity / duplicate unit check
@@ -1193,10 +1301,14 @@ export async function checkRun(runDirInput, options = {}) {
         'chart data_ref bindings resolve to non-empty series',
         chartSeries.every((r) => r?.kind === 'series' && Array.isArray(r.value) && r.value.length > 0),
       );
+      const invalidReadingGuides = charts
+        .filter((c) => c.reading_guide !== undefined && c.reading_guide !== null && !formatReadingGuide(c.reading_guide))
+        .map((c) => c.view_id);
       record(
         'chart_reading_guides',
-        'all charts explain focus, comparison, and signal in reading_guide',
-        charts.every((c) => !isBlank(c.reading_guide?.focus) && !isBlank(c.reading_guide?.comparison) && !isBlank(c.reading_guide?.signal)),
+        'optional chart reading_guide (when provided) is non-empty string or valid legacy object',
+        invalidReadingGuides.length === 0,
+        invalidReadingGuides.length ? `图表 reading_guide 非法或为空：${invalidReadingGuides.join(', ')}` : '',
       );
       let expectedChartHashes = [];
       try {
@@ -1298,6 +1410,16 @@ export async function checkRun(runDirInput, options = {}) {
         }
         for (const h of findCausalOverclaims(`${spec.hero.headline ?? ''}。${spec.hero.answer}`)) {
           causalHits.push(`hero: "${h}"`);
+        }
+        for (const c of spec.hero.conclusions ?? []) {
+          for (const h of findCausalOverclaims(c.title ?? '')) {
+            causalHits.push(`conclusion(${c.judgment_id}): "${h}"`);
+          }
+        }
+        for (const s of spec.sections ?? []) {
+          for (const h of findCausalOverclaims(s.title ?? '')) {
+            causalHits.push(`section(${s.id}): "${h}"`);
+          }
         }
         record(
           'causal_overclaim',

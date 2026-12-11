@@ -23,9 +23,11 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runQuantiCli } from './quanti.mjs';
 import { chartTableRows, formatChartNumber, renderChartSvg } from './lib/charts.mjs';
+import { findUnboundProseNumbers } from './lib/check-core.mjs';
 import { CliExit } from './lib/cli-args.mjs';
 import { parseDateValue, parseDelimited, parseNumericValue } from './lib/data.mjs';
 import { invokeFactCheck } from './lib/fact-check-client.mjs';
+import { checkJudgmentTitleConsistency } from './lib/judgment-consistency.mjs';
 import { assembleReport, CANONICAL_WATERMARK, validateReportHtml } from './lib/report-assembly.mjs';
 import { validateAgainstSchema } from './lib/schema.mjs';
 import { assertProperty, assertPropertyAsync, checkProperty, gen, resolveSeed } from '../evals/prop-engine.mjs';
@@ -815,4 +817,226 @@ test('Class 15: quantitative chart compilation invariants (negative bar/grouped-
     assert.notEqual(idA, idB, `same-dimension heatmaps collided on gradient id="${idA}"`);
     assert.ok(svgA.includes(`url(#${idA})`) && svgB.includes(`url(#${idB})`));
   }, { name: 'chart_multi_heatmap_unique_ids_invariants', runs: 30 });
+});
+
+test('Class 16: gate calibration invariants (product spec-token whitelist vs unbound statistics + judgment_title_consistency short-title anchoring & polarity)', () => {
+  // 16a. findUnboundProseNumbers: uppercase word-bounded spec tokens pass while arbitrary unbound numbers, lowercase units, & quantified counts always fail
+  const SPEC_TOKENS = ['2K', '4K', '8K', '2D', '3D', '4D', '2G', '3G', '4G', '5G', '6G', '720P', '1080P', '1440P', '2160P'];
+  const specCaseGen = gen.record({
+    tok1: gen.constantFrom(...SPEC_TOKENS),
+    tok2: gen.constantFrom(...SPEC_TOKENS),
+    wrap: gen.constantFrom('space', 'cjk', 'parens', 'slash', 'english_period'),
+    statInt: gen.int(1, 1899),
+    statFrac: gen.int(1, 99),
+    badThousands: gen.constantFrom(1, 3, 5, 6, 7, 9, 10, 12, 25, 50, 100, 250),
+    badWeight: gen.int(10, 450),
+    badDays: gen.int(7, 180),
+    classifier: gen.constantFrom('人', '条评论', '篇', '样本', '用户', '订单', '帖子', '好评', '差评'),
+    qtyPrefix: gen.constantFrom('约', '近', '超', '达', '破', '共', '满', '流失', '新增', '覆盖', '累计'),
+    lookalikeKind: gen.constantFrom(
+      'thousands', 'currency_prefix', 'currency_suffix', 'percent_suffix', 'plus_suffix',
+      'decimal_k', 'unit_suffix', 'weight_g', 'small_weight_g', 'days_d', 'small_days_d',
+      'lower_k_count', 'upper_k_classifier', 'qty_prefix_k', 'fraction', 'bare_pct',
+    ),
+  });
+
+  assertProperty(specCaseGen, ({
+    tok1, tok2, wrap, statInt, statFrac, badThousands, badWeight, badDays, classifier, qtyPrefix, lookalikeKind,
+  }) => {
+    const t1 = tok1;
+    const t2 = tok2;
+    let cleanProse;
+    if (wrap === 'space') cleanProse = `旗舰 Speed ${t1} 与 ${t2} 系列累计 {{metric:a-notes}}。`;
+    else if (wrap === 'cjk') cleanProse = `轻量${t1}跑鞋与${t2}版本占比 {{metric:b-share}}。`;
+    else if (wrap === 'parens') cleanProse = `核心机型（${t1}、${t2}）走势稳定，共 {{metric:a-notes}}。`;
+    else if (wrap === 'slash') cleanProse = `对比 ${t1}/${t2} 规格版本，样本量 {{metric:total-notes}}。`;
+    else cleanProse = `Users prefer Speed ${t1} and ${t2}. Bound total: {{metric:a-notes}}.`;
+
+    assert.deepEqual(
+      findUnboundProseNumbers(cleanProse),
+      [],
+      `clean spec-token prose must return []: ${cleanProse}`,
+    );
+
+    let dirtyTail;
+    let expectedDigitNeedle;
+    switch (lookalikeKind) {
+      case 'thousands':
+        dirtyTail = `曝光达 ${badThousands}K`;
+        expectedDigitNeedle = String(badThousands);
+        break;
+      case 'currency_prefix':
+        dirtyTail = '预算 ¥4K 售价 $2K';
+        expectedDigitNeedle = '4';
+        break;
+      case 'currency_suffix':
+        dirtyTail = '客单价 4K元 与 2K块';
+        expectedDigitNeedle = '4';
+        break;
+      case 'percent_suffix':
+        dirtyTail = '异常 4K%';
+        expectedDigitNeedle = '4';
+        break;
+      case 'plus_suffix':
+        dirtyTail = '评论数 2K+';
+        expectedDigitNeedle = '2';
+        break;
+      case 'decimal_k':
+        dirtyTail = `净增 ${statInt}.${statFrac}K`;
+        expectedDigitNeedle = `${statInt}.${statFrac}`;
+        break;
+      case 'unit_suffix':
+        dirtyTail = '缓存 4KB 内存 5GB 距离 2Km';
+        expectedDigitNeedle = '4';
+        break;
+      case 'weight_g':
+        dirtyTail = `鞋重 ${badWeight}g`;
+        expectedDigitNeedle = String(badWeight);
+        break;
+      case 'small_weight_g':
+        dirtyTail = '重 5g';
+        expectedDigitNeedle = '5';
+        break;
+      case 'days_d':
+        dirtyTail = `留存窗口 ${badDays}D`;
+        expectedDigitNeedle = String(badDays);
+        break;
+      case 'small_days_d':
+        dirtyTail = '留存 3d';
+        expectedDigitNeedle = '3';
+        break;
+      case 'lower_k_count':
+        dirtyTail = '流失 4k 人';
+        expectedDigitNeedle = '4';
+        break;
+      case 'upper_k_classifier':
+        dirtyTail = `收集 2K ${classifier}`;
+        expectedDigitNeedle = '2';
+        break;
+      case 'qty_prefix_k':
+        dirtyTail = `${qtyPrefix} 4K`;
+        expectedDigitNeedle = '4';
+        break;
+      case 'fraction':
+        dirtyTail = `抽检命中 ${statInt}/${statInt + 3}`;
+        expectedDigitNeedle = String(statInt);
+        break;
+      default:
+        dirtyTail = `好评率 ${statInt % 100}.${statFrac}%`;
+        expectedDigitNeedle = `${statInt % 100}.${statFrac}`;
+        break;
+    }
+
+    const dirtyProse = `${cleanProse} ${dirtyTail}。`;
+    const found = findUnboundProseNumbers(dirtyProse);
+    assert.ok(found.length > 0, `dirty prose (${lookalikeKind}) MUST be caught: ${dirtyProse}`);
+    assert.ok(
+      found.includes(expectedDigitNeedle),
+      `expected "${expectedDigitNeedle}" in ${JSON.stringify(found)} for ${dirtyProse}`,
+    );
+  }, { name: 'quanti_spec_token_whitelist_invariants', runs: 100 });
+
+  // 16b. checkJudgmentTitleConsistency: valid short titles pass; dangling/missing ID, status/metric/direction flips always fail
+  const entityPairGen = gen.constantFrom(
+    ['A 渠道', 'B 渠道'],
+    ['华东区', '华南区'],
+    ['Speed 2K', '竞品均值'],
+    ['旗舰款', '基础款'],
+  );
+  const titlePropGen = gen.record({
+    pair: entityPairGen,
+    trendUp: gen.bool(),
+    compHigher: gen.bool(),
+    actionStatus: gen.constantFrom('no-action', 'data-needed', 'test-first', 'direct'),
+  });
+
+  assertProperty(titlePropGen, ({ pair: [left, right], trendUp, compHigher, actionStatus }) => {
+    const compWord = compHigher ? '高于' : '低于';
+    const flipCompWord = compHigher ? '低于' : '高于';
+    const trendWord = trendUp ? '上升' : '下降';
+    const flipTrendWord = trendUp ? '下降' : '上升';
+
+    const makeBaseSpec = () => ({
+      metrics: {
+        'm-own': { result_id: 'res-own', format: 'number' },
+        'm-other': { result_id: 'res-other', format: 'number' },
+      },
+      facts: [
+        { fact_id: 'f-1', result_refs: ['res-own'] },
+        { fact_id: 'f-2', result_refs: ['res-other'] },
+      ],
+      judgments: [
+        {
+          judgment_id: 'j-comp',
+          title: `${left}在样本期内核心表现显著${compWord}${right}，需结合分母口径审慎解读`,
+          fact_refs: ['f-1'],
+          result_refs: ['res-own'],
+          claim_status: actionStatus === 'direct' ? 'verified' : 'conditional',
+          action_status: actionStatus,
+        },
+        {
+          judgment_id: 'j-trend',
+          title: `${left}近期复购率呈现持续${trendWord}走势，单月波动仍需追踪`,
+          fact_refs: ['f-2'],
+          result_refs: ['res-other'],
+          claim_status: 'conditional',
+          action_status: 'data-needed',
+        },
+      ],
+      hero: {
+        judgment_id: 'j-comp',
+        headline: `${left}表现${compWord}${right}`,
+        action_status: actionStatus,
+        conclusions: [
+          { judgment_id: 'j-comp', title: `${right}表现${flipCompWord}${left}`, target: 's-comp' },
+          { judgment_id: 'j-trend', title: `${left}复购率持续${trendWord}`, target: 's-trend' },
+        ],
+      },
+      sections: [
+        { id: 's-comp', judgment_id: 'j-comp', title: `${left}指标 {{metric:m-own}} ${compWord}${right}` },
+        { id: 's-trend', judgment_id: 'j-trend', title: `${left}复购呈${trendWord}态势` },
+      ],
+    });
+
+    // 1. Valid concise headlines (including swapped equivalent comparison & anchored metric) ALWAYS pass
+    const ok = checkJudgmentTitleConsistency(makeBaseSpec());
+    assert.equal(ok.valid, true, `valid short headlines must pass, got ${JSON.stringify(ok.errors)}`);
+
+    // 2. Same-order comparative flip AND swapped-subject same-comparator inversion ALWAYS fail
+    const badComp = makeBaseSpec();
+    badComp.sections[0].title = `${left}表现${flipCompWord}${right}`;
+    assert.equal(checkJudgmentTitleConsistency(badComp).valid, false, 'same-order comparative flip must fail');
+
+    const badSwapSameComp = makeBaseSpec();
+    badSwapSameComp.sections[0].title = `${right}表现${compWord}${left}`;
+    assert.equal(checkJudgmentTitleConsistency(badSwapSameComp).valid, false, 'swapped-subject same-comparator inversion must fail');
+
+    // 3. Trend polarity flip ALWAYS fails
+    const badTrend = makeBaseSpec();
+    badTrend.sections[1].title = `${left}复购呈${flipTrendWord}态势`;
+    assert.equal(checkJudgmentTitleConsistency(badTrend).valid, false, 'trend polarity flip must fail');
+
+    // 4. Cross-judgment metric ALWAYS fails
+    const badMetric = makeBaseSpec();
+    badMetric.sections[0].title = `${left}指标 {{metric:m-other}} ${compWord}${right}`;
+    assert.equal(checkJudgmentTitleConsistency(badMetric).valid, false, 'cross-judgment metric binding must fail');
+
+    // 5. Dangling & missing judgment_id ALWAYS fail
+    const badDangling = makeBaseSpec();
+    badDangling.sections[0].judgment_id = 'ghost-j';
+    assert.equal(checkJudgmentTitleConsistency(badDangling).valid, false, 'dangling judgment_id must fail');
+
+    const badMissing = makeBaseSpec();
+    delete badMissing.hero.conclusions[0].judgment_id;
+    assert.equal(checkJudgmentTitleConsistency(badMissing).valid, false, 'missing judgment_id must fail');
+
+    // 6. Conflicting action_status wording ALWAYS fails
+    const badStatus = makeBaseSpec();
+    badStatus.sections[0].title = actionStatus === 'direct'
+      ? '暂不行动，数据不足无法决策'
+      : actionStatus === 'test-first'
+        ? `${left}领先，跳过验证直接全量上线`
+        : `${left}领先，建议立即全量加码投放`;
+    assert.equal(checkJudgmentTitleConsistency(badStatus).valid, false, `conflicting action_status wording must fail for ${actionStatus}`);
+  }, { name: 'quanti_judgment_title_consistency_invariants', runs: 60 });
 });

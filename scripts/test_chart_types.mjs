@@ -117,23 +117,28 @@ test('Slice 1A: Editorial report shell obeys cross-media taste invariants, rende
     assert.ok(styleMatch, 'HTML must embed inline stylesheet');
     const css = styleMatch[1];
 
-    // Mandatory cross-media taste cleanup: ZERO border-left decorative accent strips, ZERO glowing cyan dot, ZERO BI steel blue, ZERO white text halos
-    assert.equal(/border-left\s*:/i.test(css), false, 'report shell CSS must not contain decorative border-left strips');
+    // Mandatory cross-media taste cleanup: ZERO decorative border-left on cards, ZERO glowing cyan dot, ZERO BI steel blue, ZERO white text halos, ZERO boxed header chart buttons
+    assert.equal(/\.quali-evidence-zone\b[^}]*border-left\s*:/i.test(css), false, 'report shell CSS must not apply decorative border-left on quote zone');
+    assert.equal(/\.judgment-card\b[^}]*border-left\s*:/i.test(css), false, 'report shell CSS must not apply decorative border-left on judgment card');
     assert.equal(/box-shadow\s*:\s*0\s+0\s+18px/i.test(css), false, 'report shell CSS must not contain glowing cyan dot shadow');
     assert.equal(/#19a9bb/i.test(css), false, 'report shell CSS must not use neon cyan #19a9bb');
     assert.equal(/#1e5b88/i.test(css), false, 'report shell CSS must not use legacy BI steel blue #1E5B88');
     assert.equal(/paint-order\s*:\s*stroke/i.test(css), false, 'report shell CSS must not apply white stroke halos on SVG chart text');
 
-    // Unified Swiss Editorial visual tokens (#FAFAF8 paper, #FFFFFF sharp plates, #F1F1EC/#E8E8E2 fainter hairlines, #111111 ink/axis, #B8321A deep vermilion)
+    // Unified Wave 1 Swiss Paper-White tokens (#FAFAF8 paper, #FFFFFF plate, #EFEFE9/#E2E2DA hairlines, #1A1A18 ink/axis, #AE3A28 restrained vermilion)
     assert.match(css, /--paper\s*:\s*#fafaf8/i, 'report shell must define Swiss Editorial --paper: #FAFAF8');
+    assert.match(css, /--plate\s*:\s*#ffffff/i, 'report shell must define Swiss Editorial --plate: #FFFFFF');
     assert.match(css, /--surface\s*:\s*#ffffff/i, 'report shell must define Swiss Editorial --surface: #FFFFFF');
-    assert.match(css, /--surface-subtle\s*:\s*#f6f6f2/i, 'report shell must define Swiss Editorial --surface-subtle: #F6F6F2');
-    assert.match(css, /--ink\s*:\s*#111111/i, 'report shell must define Swiss Editorial --ink: #111111');
-    assert.match(css, /--grid-hairline\s*:\s*#f1f1ec/i, 'report shell must define fainter --grid-hairline: #F1F1EC');
-    assert.match(css, /--rule-subtle\s*:\s*#e8e8e2/i, 'report shell must define fainter --rule-subtle: #E8E8E2');
-    assert.match(css, /--axis-strong\s*:\s*#111111/i, 'report shell must define --axis-strong: #111111');
-    assert.match(css, /--accent\s*:\s*#b8321a/i, 'report shell must define deeper print vermilion --accent: #B8321A');
+    assert.match(css, /--ink\s*:\s*#1a1a18/i, 'report shell must define Swiss Editorial --ink: #1A1A18');
+    assert.match(css, /--grid-hairline\s*:\s*#efefe9/i, 'report shell must define --grid-hairline: #EFEFE9');
+    assert.match(css, /--rule-subtle\s*:\s*#e2e2da/i, 'report shell must define --rule-subtle: #E2E2DA');
+    assert.match(css, /--axis-strong\s*:\s*#1a1a18/i, 'report shell must define --axis-strong: #1A1A18');
+    assert.match(css, /--accent\s*:\s*#ae3a28/i, 'report shell must define restrained vermilion --accent: #AE3A28');
     assert.match(css, /--radius-data\s*:\s*0px/i, 'report shell must enforce sharp --radius-data: 0px');
+
+    // Quiet 10.5px bottom-right chart footer text links (no boxed button border) & 696px SVG wrapper cap
+    assert.match(css, /\.chart-foot-link\b[^}]*font[^;]*10\.5px/i, 'chart footer links must use quiet 10.5px typography');
+    assert.match(css, /\.svg-box\s+svg[^{]*\{[^}]*max-width\s*:\s*696px/i, 'SVG wrapper must lock max-width: 696px');
 
     // Tables: prose wraps cleanly, numeric cells right-aligned with tabular-nums
     assert.match(css, /white-space\s*:\s*normal/i, 'table prose cells must wrap gracefully');
@@ -141,8 +146,10 @@ test('Slice 1A: Editorial report shell obeys cross-media taste invariants, rende
     assert.match(css, /tabular-nums/i, 'tabular-nums must be applied');
     assert.match(html, /<td[^>]*class="[^"]*\bnum\b[^"]*"/, 'rendered numeric table cells must carry class="num"');
 
-    // Print CSS: hide interactive chart tools, keep watermark visible
-    assert.match(css, /@media\s+print[\s\S]*\.chart-tools\s*\{[^}]*display\s*:\s*none/i, 'print CSS must hide interactive chart toolbar buttons');
+    // Print CSS: hide interactive chart tools and left TOC rail, keep watermark visible & non-fixed
+    assert.match(css, /@media\s+print[\s\S]*\.chart-tools\s*\{[^}]*display\s*:\s*none/i, 'print CSS must hide interactive chart footer links');
+    assert.match(css, /@media\s+print[\s\S]*\.toc-rail[^{]*\{[^}]*display\s*:\s*none/i, 'print CSS must hide left TOC rail');
+    assert.equal(/\.personal-watermark\b[^}]*position\s*:\s*fixed/i.test(css), false, 'canonical watermark must stay in normal flow (never position:fixed overlay)');
 
     // Zero localStorage / sessionStorage
     assert.equal(/localStorage|sessionStorage/.test(html), false, 'report shell must have zero web storage usage');
@@ -599,6 +606,12 @@ test('Slice 2: All 18 existing chart types compile bug-free with FT/Economist cr
       return m[1];
     };
 
+    // Universal T-05 Mode 1 invariant: ALL 18 baseline charts in Slice 2 MUST use strict 696px 1:1 viewBox width
+    for (const def of chartDefs) {
+      const svg = svgByView(def.view_id);
+      assert.match(svg, /viewBox="0 0 696 [\d.]+"/, `${def.type} (${def.view_id}) must declare viewBox="0 0 696 ..."`);
+    }
+
     // Verify specific upgraded geometry & craft fixes across the 18 charts!
     // 1. Bar: 2-line wrap (<tspan) + benchmark line
     assert.ok(svgByView('v-bar').includes('<tspan'), 'long Chinese bar label must wrap cleanly with <tspan>');
@@ -643,12 +656,12 @@ test('Slice 2: All 18 existing chart types compile bug-free with FT/Economist cr
     assert.ok(slopeLines.some((m) => Number(m[1]) < Number(m[3]) - 100 && Math.abs(Number(m[2]) - Number(m[4])) > 5), 'slopegraph lines must be diagonal across two columns');
     assert.match(md, /\|\s*项目\s*\|\s*起点\s*\|\s*终点\s*\|/, 'Markdown must keep canonical slope table headers');
 
-    // 8. Stacked-bar: wrapping multi-row legend (at least 2 distinct legend Y coordinates, zero overflow past 820)
+    // 8. Stacked-bar: wrapping multi-row legend (at least 2 distinct legend Y coordinates, zero overflow past 696)
     const stackedSvg = svgByView('v-stacked');
     const legendYs = new Set([...stackedSvg.matchAll(/<text x="([\d.]+)" y="([\d.]+)" class="legend-label"/g)].map((m) => Number(m[2])));
     const legendXs = [...stackedSvg.matchAll(/<text x="([\d.]+)" y="([\d.]+)" class="legend-label"/g)].map((m) => Number(m[1]));
     assert.ok(legendYs.size >= 2, 'stacked-bar with 6 Chinese legend labels must wrap onto >= 2 rows');
-    assert.ok(Math.max(...legendXs) < 760, 'stacked-bar legend must never overflow 820px width');
+    assert.ok(Math.max(...legendXs) < 696, 'stacked-bar legend must never overflow 696px width');
 
     // 9. Normalized stacked bar
     assert.ok(svgByView('v-norm-stacked').includes('segment-0'));
@@ -829,6 +842,12 @@ test('Slice 3: 4 new consulting chart types (waterfall, funnel, combo-bar-line, 
       return m[1];
     };
 
+    // 19..22 + compat variants MUST ALL use strict 696px 1:1 viewBox width
+    for (const def of chartDefs) {
+      const svg = svgByView(def.view_id);
+      assert.match(svg, /viewBox="0 0 696 [\d.]+"/, `${def.type} (${def.view_id}) must declare viewBox="0 0 696 ..."`);
+    }
+
     // 19. Waterfall: connector lines, positive/negative/total bars, signed delta labels, Markdown table
     const wfSvg = svgByView('v-waterfall');
     assert.ok(wfSvg.includes('class="connector"'), 'waterfall must render horizontal bridge connector lines');
@@ -853,6 +872,99 @@ test('Slice 3: 4 new consulting chart types (waterfall, funnel, combo-bar-line, 
     const gbSvg = svgByView('v-grouped');
     assert.ok(gbSvg.includes('专业竞速线') && gbSvg.includes('缓震慢跑线') && gbSvg.includes('64.5%'));
     assert.match(md, /\|\s*项目\s*\|\s*系列\s*\|\s*数值\s*\|/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Slice 4 (T-03): optional 1-line reading_guide (absent / compact string / collapsed legacy object) & bottom-right subtle chart footer links', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-chrome-t03-'));
+  try {
+    const runDir = buildRunWithCharts(tmp, [
+      {
+        type: 'bar',
+        view_id: 'v-guide-string',
+        title: '精简字符串单行导读测试',
+        reading_guide: '0 轴右侧为正向领先，左侧为落后项。',
+        data: [{ label: '甲', value: 120, highlight: true }, { label: '乙', value: 80 }],
+      },
+      {
+        type: 'bar',
+        view_id: 'v-guide-omitted',
+        title: '自明图表省略导读测试',
+        reading_guide: undefined,
+        data: [{ label: '甲', value: 90, highlight: true }, { label: '乙', value: 60 }],
+      },
+      {
+        type: 'bar',
+        view_id: 'v-guide-legacy',
+        title: '兼容旧三栏对象导读测试',
+        reading_guide: {
+          focus: '先看深色焦点柱',
+          comparison: '同一标尺比较两项',
+          signal: '甲显著高于乙',
+        },
+        data: [{ label: '甲', value: 150, highlight: true }, { label: '乙', value: 70 }],
+      },
+    ], {
+      specMutate: (spec) => {
+        const extraCharts = spec.sections.at(-1).charts;
+        delete extraCharts[1].reading_guide;
+      },
+    });
+
+    const pre = runQuanti(['check', runDir, '--stage', 'preflight']);
+    assert.equal(pre.status, 0, `preflight failed with optional/string reading_guide:\n${pre.stdout}\n${pre.stderr}`);
+    const ren = runQuanti(['render', runDir]);
+    assert.equal(ren.status, 0, `render failed:\n${ren.stdout}\n${ren.stderr}`);
+    const fin = runQuanti(['check', runDir, '--stage', 'final']);
+    assert.equal(fin.status, 0, `final check failed:\n${fin.stdout}\n${fin.stderr}`);
+
+    const html = fs.readFileSync(path.join(runDir, 'analysis-report.html'), 'utf8');
+    const md = fs.readFileSync(path.join(runDir, 'analysis-report.md'), 'utf8');
+
+    const cardByView = (viewId) => {
+      const m = html.match(new RegExp(`<figure[^>]*data-view-id="${viewId}"[\\s\\S]*?<\\/figure>`));
+      assert.ok(m, `missing chart-card for ${viewId}`);
+      return m[0];
+    };
+
+    // 1. Compact string reading_guide renders single-line guide without <ol>
+    const strCard = cardByView('v-guide-string');
+    assert.match(strCard, /<p class="chart-reading-guide"[^>]*>[\s\S]*0 轴右侧为正向领先，左侧为落后项。[\s\S]*<\/p>/);
+    assert.equal(strCard.includes('<ol>'), false, 'slim 1-line reading_guide must NOT render 3-column <ol>');
+
+    // 2. Omitted reading_guide renders ZERO .chart-reading-guide
+    const omitCard = cardByView('v-guide-omitted');
+    assert.equal(omitCard.includes('chart-reading-guide'), false, 'absent reading_guide must be completely omitted');
+
+    // 3. Legacy object reading_guide collapses cleanly into single-line <p> (ZERO <ol>)
+    const legCard = cardByView('v-guide-legacy');
+    assert.match(legCard, /<p class="chart-reading-guide"[^>]*>[\s\S]*先看深色焦点柱[\s\S]*同一标尺比较两项[\s\S]*甲显著高于乙[\s\S]*<\/p>/);
+    assert.equal(legCard.includes('<ol>'), false, 'legacy object reading_guide must collapse to single line (no <ol>)');
+
+    // 4. Export controls sit inside .chart-foot AFTER .svg-box (never as top-bar boxed controls before SVG)
+    for (const viewId of ['v-guide-string', 'v-guide-omitted', 'v-guide-legacy']) {
+      const card = cardByView(viewId);
+      const svgIdx = card.indexOf('<div class="svg-box">');
+      const footIdx = card.indexOf('<div class="chart-foot">');
+      const toolsIdx = card.indexOf('class="chart-tools"');
+      assert.ok(svgIdx > 0, `${viewId} must wrap SVG in .svg-box`);
+      assert.ok(footIdx > svgIdx, `${viewId} .chart-foot must appear AFTER .svg-box`);
+      assert.ok(toolsIdx > footIdx, `${viewId} .chart-tools must live inside .chart-foot after SVG`);
+      for (const action of ['toggle-table', 'copy-data', 'download-csv', 'download-svg']) {
+        assert.ok(card.includes(`data-action="${action}"`), `${viewId} missing footer action ${action}`);
+      }
+      for (const label of ['查看数据表', '复制数据', '下载 CSV', '下载 SVG']) {
+        assert.ok(card.includes(label), `${viewId} missing footer link label ${label}`);
+      }
+    }
+
+    // 5. Markdown includes concise single-line guide when present and omits it when absent
+    assert.ok(md.includes('**怎么看**：0 轴右侧为正向领先，左侧为落后项。'));
+    assert.ok(md.includes('**怎么看**：先看深色焦点柱；同一标尺比较两项；甲显著高于乙。'));
+    const omitMdSection = md.slice(md.indexOf('#### 图表：自明图表省略导读测试'), md.indexOf('#### 图表：兼容旧三栏对象导读测试'));
+    assert.equal(omitMdSection.includes('**怎么看**'), false, 'Markdown must omit **怎么看** when reading_guide is absent');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

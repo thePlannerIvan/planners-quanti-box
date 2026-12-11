@@ -1,16 +1,16 @@
 /**
- * planners-quanti-box 瑞士国际主义出版风（Swiss Editorial）内联 SVG 图表编译深模块。
+ * planners-quanti-box 克制出版图表语法（Restrained Editorial Chart Craft）内联 SVG 图表编译深模块。
  *
- * 统一视觉语法（与 planners-quali-box 共享瑞士出版家族）：
- *   1. Architectural Paper & Zero-Radius Plates（#FAFAF8 纸底 / #FFFFFF 零圆角画布 / 1px #111111 顶线）
- *   2. Charcoal Ink + Stone + Single Deep Vermilion（#111111 纯黑主阶 / #C9C9C3 石灰 / #73736D 对比灰 / #B8321A 印刷深朱红焦点）
- *   3. Direct Labeling Without Halos（直接标注数值与标签，零白描边光晕）
- *   4. Whisper Hairlines & Strong Zero Baseline（#F1F1EC 更淡发丝网格 / #E8E8E2 结构线 / 1.5px #111111 实黑主轴与 0 轴）
- *   5. Tabular Typographic Hierarchy（tabular-nums，最小字号 >= 11.5px）
+ * 统一视觉语法（与 planners-quali-box 共享瑞士纸白出版家族）：
+ *   1. Strict 1:1 696px Editorial Plate（#FAFAF8 纸底 / #FFFFFF 零圆角画布 / max-width: 696px 禁止放大）
+ *   2. 5-Step Warm Architectural Stone Grayscale + Single Restrained Vermilion（#1A1A18/#2D2D2A/#4A4A45/#767670/#9A9A92/#C6C6BE/#DCDCD4 + 唯一低饱和朱红 #AE3A28 / #DFB6AE 专标负向/风险/单点焦点，单图严守 ≤2 色相）
+ *   3. Direct Labeling Without Halos（直接标注数值与标签，零白描边光晕；标注位于开放留白区并用简洁垂直指引线落点，严禁穿越数值标签）
+ *   4. Whisper Hairlines & Strong Zero Baseline（#EFEFE9 发丝网格 / #E2E2DA 结构线 / 1.2px #1A1A18 主轴与 0 轴）
+ *   5. Crisp 10–11.5px Real Screen Typography（axisTick: 10, valueLabel: 10.5, categoryLabel: 11, callout: 10.5；tabular-nums 对齐小数；~60–65% 紧凑柱宽比）
  *
  * 五条硬工艺底线：
  *   1. 自适应画布高度与柱宽 + 中英文混合动态留白 + 负值左留白与零轴双向基线
- *   2. 确定性标签防碰撞（Y 推开与二维散点/气泡避让 + 右边界基准线翻转）
+ *   2. 确定性标签防碰撞（Y 推开与二维散点/气泡避让 + 右边界基准线翻转 + 标注指引线零穿字检测）
  *   3. 全局唯一数字格式器（formatChartNumber / formatTickValue / compileMetrics 同源，缓存 Intl.NumberFormat，拦截重复单位）
  *   4. Fail-fast：拦截 NaN / Infinity / undefined / [object Object] / 非有限坐标 / 重复单位（含 万万/亿亿） / 未舍入长浮点（放行 p=0.0001） / 轴压扁 (<15%)
  *   5. 单一真源数据推导（chartTableHeads / chartTableRows / deriveFunnelStages / deriveEcdfPoints / extractChartValues）
@@ -25,6 +25,43 @@ export const CHART_TYPES = [
   'slope', 'bubble', 'quadrant',
   'waterfall', 'funnel', 'combo-bar-line', 'grouped-bar',
 ];
+
+export const CHART_CRAFT_TOKENS = Object.freeze({
+  canvas: Object.freeze({
+    paper: '#FAFAF8',
+    plate: '#FFFFFF',
+    svgWidth: 696,
+  }),
+  typographyPx: Object.freeze({
+    axisTick: 10,
+    valueLabel: 10.5,
+    categoryLabel: 11,
+    callout: 10.5,
+    chartTitle: 16.5,
+    chartSub: 12,
+    footerLink: 10.5,
+  }),
+  ink: Object.freeze({
+    primary: '#1A1A18',
+    secondary: '#4A4A45',
+    muted: '#767670',
+    grid: '#EFEFE9',
+    rule: '#E2E2DA',
+  }),
+  accent: Object.freeze({
+    focusVermilion: '#AE3A28',
+    softVermilion: '#DFB6AE',
+  }),
+  grayscaleRamp: Object.freeze({
+    divergingPos: Object.freeze({ focus: '#4A4A45', soft: '#C6C6BE' }),
+    divergingNeg: Object.freeze({ focus: '#AE3A28', soft: '#DFB6AE' }),
+    groupedSeries: Object.freeze(['#D6D6CE', '#8D8D86', '#AE3A28']),
+    stacked4Step: Object.freeze(['#2D2D2A', '#9A9A92', '#DCDCD4', '#AE3A28']),
+    heatmap5Step: Object.freeze(['#F7F7F3', '#E6E6DE', '#C2C2B8', '#75756E', '#2B2B28']),
+  }),
+});
+
+export const CHART_SVG_WIDTH = CHART_CRAFT_TOKENS.canvas.svgWidth;
 
 export const FORBIDDEN_POINT_KEYS = [
   'metric', 'x_metric', 'y_metric', 'size_metric',
@@ -52,35 +89,42 @@ const DUPLICATE_UNIT_RE = /万万|亿亿|%%|元元|篇篇|次次/;
 const STAT_PRECISION_PREFIX_RE = /(?:^|[\s(（\[,;，；:：])(?:[pPqQ]|R²|R\^2|r²|r\^2|α|alpha|FDR)\s*(?:&lt;=|&gt;=|&lt;|&gt;|&le;|&ge;|<=|>=|[=<>≤≥])\s*$/;
 
 const SWISS_PALETTE = Object.freeze({
-  paper: '#FAFAF8',
-  surface: '#FFFFFF',
-  surfaceSubtle: '#F6F6F2',
-  ink: '#111111',
-  inkSecondary: '#4A4A45',
-  inkMuted: '#686862',
-  gridHairline: '#F1F1EC',
-  ruleSubtle: '#E8E8E2',
-  axisStrong: '#111111',
-  accent: '#B8321A',
-  accentSoft: '#FAF1EF',
-  barNeutral: '#C9C9C3',
-  barContrast: '#73736D',
-  groupedNonHighlight: Object.freeze(['#C9C9C3', '#73736D', '#E2E2DC']),
-  funnelStages: Object.freeze(['#111111', '#4A4A45', '#73736D', '#9B9B94', '#C9C9C3']),
-  comboBarNeutral: '#D8D8D2',
-  comboBarHighlight: '#B8B8B1',
-  heatmapStart: '#F6F6F2',
-  heatmapEnd: '#1F1F1D',
-  heatmapRgbStart: Object.freeze([246, 246, 242]),
-  heatmapRgbEnd: Object.freeze([31, 31, 29]),
+  paper: CHART_CRAFT_TOKENS.canvas.paper,
+  surface: CHART_CRAFT_TOKENS.canvas.plate,
+  surfaceSubtle: '#F5F5F0',
+  ink: CHART_CRAFT_TOKENS.ink.primary,
+  inkDeep: '#2D2D2A',
+  inkSecondary: CHART_CRAFT_TOKENS.ink.secondary,
+  inkMuted: CHART_CRAFT_TOKENS.ink.muted,
+  gridHairline: CHART_CRAFT_TOKENS.ink.grid,
+  ruleSubtle: CHART_CRAFT_TOKENS.ink.rule,
+  axisStrong: CHART_CRAFT_TOKENS.ink.primary,
+  accent: CHART_CRAFT_TOKENS.accent.focusVermilion,
+  accentSoft: '#FAF2F0',
+  accentLight: CHART_CRAFT_TOKENS.accent.softVermilion,
+  barNeutral: CHART_CRAFT_TOKENS.grayscaleRamp.divergingPos.soft,
+  barContrast: '#8D8D86',
+  groupedSeries: CHART_CRAFT_TOKENS.grayscaleRamp.groupedSeries,
+  groupedNonHighlight: Object.freeze(['#D6D6CE', '#8D8D86', '#BDBDB5', '#E6E6DE']),
+  stacked4Step: CHART_CRAFT_TOKENS.grayscaleRamp.stacked4Step,
+  stackedNeutral6Step: Object.freeze(['#2D2D2A', '#686862', '#9A9A92', '#C2C2B8', '#DCDCD4', '#EFEFE9']),
+  funnelStages: Object.freeze(['#2D2D2A', '#4A4A45', '#767670', '#9A9A92', '#C6C6BE']),
+  comboBarNeutral: '#DCDCD4',
+  comboBarHighlight: '#C2C2B8',
+  heatmap5Step: CHART_CRAFT_TOKENS.grayscaleRamp.heatmap5Step,
+  heatmapStart: CHART_CRAFT_TOKENS.grayscaleRamp.heatmap5Step[0],
+  heatmapEnd: CHART_CRAFT_TOKENS.grayscaleRamp.heatmap5Step[4],
 });
 
-function getNumberFormatter(safeDigits, notation) {
-  const key = notation ? `${safeDigits}|${notation}` : String(safeDigits);
+function getNumberFormatter(safeDigits, notation, safeMinDigits = 0) {
+  const key = notation || safeMinDigits > 0
+    ? `${safeDigits}|${safeMinDigits}|${notation ?? ''}`
+    : String(safeDigits);
   let formatter = NUMBER_FORMAT_CACHE.get(key);
   if (!formatter) {
     formatter = new Intl.NumberFormat('zh-CN', {
       maximumFractionDigits: safeDigits,
+      ...(safeMinDigits > 0 ? { minimumFractionDigits: safeMinDigits } : {}),
       ...(notation ? { notation } : {}),
     });
     NUMBER_FORMAT_CACHE.set(key, formatter);
@@ -88,19 +132,21 @@ function getNumberFormatter(safeDigits, notation) {
   return formatter;
 }
 
-export function formatNumber(value, digits = 1, notation = undefined) {
+export function formatNumber(value, digits = 1, notation = undefined, minDigits = 0) {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     throw new Error(`Non-finite numeric value: ${value}`);
   }
   const safeDigits = Math.max(0, Math.min(3, Number.isInteger(digits) ? digits : 1));
-  return getNumberFormatter(safeDigits, notation).format(Object.is(value, -0) ? 0 : value);
+  const safeMinDigits = Math.max(0, Math.min(safeDigits, Number.isInteger(minDigits) ? minDigits : 0));
+  return getNumberFormatter(safeDigits, notation, safeMinDigits).format(Object.is(value, -0) ? 0 : value);
 }
 
-export function formatChartNumber(value, item = {}, { signed = false } = {}) {
+export function formatChartNumber(value, item = {}, { signed = false, minDigits = 0 } = {}) {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     throw new Error(`Chart value is non-finite: ${value}`);
   }
   const digits = Math.max(0, Math.min(3, Number.isInteger(item.digits) ? item.digits : 1));
+  const safeMinDigits = Math.max(0, Math.min(digits, Number.isInteger(minDigits) ? minDigits : 0));
   const format = item.format ?? 'number';
   let unit = item.unit ?? '';
   const numVal = Object.is(value, -0) ? 0 : value;
@@ -111,17 +157,17 @@ export function formatChartNumber(value, item = {}, { signed = false } = {}) {
       throw new Error('Chart percent values must declare input_scale=fraction|percent.');
     }
     const scaled = item.input_scale === 'fraction' ? numVal * 100 : numVal;
-    display = formatNumber(scaled, digits);
+    display = formatNumber(scaled, digits, undefined, safeMinDigits);
     unit = '%';
   } else if (format === 'compact') {
     display = CHINESE_MAGNITUDE_UNIT_RE.test(unit)
-      ? formatNumber(numVal, digits)
-      : formatNumber(numVal, digits, 'compact');
+      ? formatNumber(numVal, digits, undefined, safeMinDigits)
+      : formatNumber(numVal, digits, 'compact', 0);
   } else if (format === 'currency') {
-    display = formatNumber(numVal, digits);
+    display = formatNumber(numVal, digits, undefined, safeMinDigits);
     unit ||= '元';
   } else {
-    display = formatNumber(numVal, digits);
+    display = formatNumber(numVal, digits, undefined, safeMinDigits);
   }
 
   const signPrefix = signed && numVal > 0 ? '+' : '';
@@ -130,6 +176,24 @@ export function formatChartNumber(value, item = {}, { signed = false } = {}) {
     throw new Error(`Duplicate unit detected in formatted value: ${formatted}`);
   }
   return { value: numVal, display: `${signPrefix}${display}`, unit, formatted };
+}
+
+function inferAlignedMinDigits(values, item = {}) {
+  const format = item.format ?? 'number';
+  if (format === 'compact') return 0;
+  const digits = Math.max(0, Math.min(3, Number.isInteger(item.digits) ? item.digits : 1));
+  if (digits === 0) return 0;
+  const scale = format === 'percent' && item.input_scale === 'fraction' ? 100 : 1;
+  let hasFrac = false;
+  for (const v of values) {
+    if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+    const scaled = v * scale;
+    if (Math.abs(scaled - Math.round(scaled)) > 1e-6) {
+      hasFrac = true;
+      break;
+    }
+  }
+  return hasFrac ? Math.min(digits, 1) : 0;
 }
 
 export function formatTickValue(value, fmt = {}) {
@@ -254,12 +318,13 @@ export function renderMultilineText(lines, x, yCenter, {
   cls = 'chart-label',
   lineHeight = 15,
   extraAttrs = '',
+  baselineOffset = 4,
 } = {}) {
   const safeLines = Array.isArray(lines) ? lines : [String(lines ?? '')];
   if (safeLines.length === 1) {
-    return `<text x="${coord(x, 'tx')}" y="${coord(yCenter + 4, 'ty')}" text-anchor="${anchor}" class="${cls}"${extraAttrs}>${esc(safeLines[0])}</text>`;
+    return `<text x="${coord(x, 'tx')}" y="${coord(yCenter + baselineOffset, 'ty')}" text-anchor="${anchor}" class="${cls}"${extraAttrs}>${esc(safeLines[0])}</text>`;
   }
-  const startY = yCenter - ((safeLines.length - 1) * lineHeight) / 2 + 4;
+  const startY = yCenter - ((safeLines.length - 1) * lineHeight) / 2 + baselineOffset;
   const tspans = safeLines.map((line, i) => (
     `<tspan x="${coord(x, 'tx')}" dy="${i === 0 ? 0 : lineHeight}">${esc(line)}</tspan>`
   )).join('');
@@ -301,28 +366,68 @@ function boxesOverlap(a, b, pad = 2) {
   );
 }
 
-function place2DLabels(targets, obstacles, bounds) {
+function segmentIntersectsBox(x1, y1, x2, y2, box, pad = 1) {
+  const minX = box.x1 - pad;
+  const maxX = box.x2 + pad;
+  const minY = box.y1 - pad;
+  const maxY = box.y2 + pad;
+  // Liang-Barsky line clipping against axis-aligned box
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  let t0 = 0;
+  let t1 = 1;
+  const checks = [
+    [-dx, x1 - minX],
+    [dx, maxX - x1],
+    [-dy, y1 - minY],
+    [dy, maxY - y1],
+  ];
+  for (const [p, q] of checks) {
+    if (Math.abs(p) < 1e-9) {
+      if (q < 0) return false;
+    } else {
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return false;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return false;
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+  return t0 <= t1;
+}
+
+function makeTextBox(x, y, text, { anchor = 'start', fontSize = 10.5, height = null } = {}) {
+  const w = estimateTextWidth(text, fontSize);
+  const h = height ?? Math.ceil(fontSize * 1.25);
+  const x1 = anchor === 'start' ? x : (anchor === 'end' ? x - w : x - w / 2);
+  return { x1, y1: y - h + 2.5, x2: x1 + w, y2: y + 2.5 };
+}
+
+function place2DLabels(targets, obstacles, bounds, { fontSize = CHART_CRAFT_TOKENS.typographyPx.valueLabel, avoidLines = [] } = {}) {
   // targets: [{ cx, cy, r, text, priority }]
   // bounds: { left, right, top, bottom }
   const placed = [];
   const ordered = targets.map((t, idx) => ({ ...t, _idx: idx })).sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || a._idx - b._idx);
   const results = Array(targets.length);
+  const h = Math.ceil(fontSize * 1.25);
 
   for (const t of ordered) {
-    const w = estimateTextWidth(t.text, 12);
-    const h = 15;
-    const gap = (t.r ?? 5) + 6;
+    const w = estimateTextWidth(t.text, fontSize);
+    const gap = (t.r ?? 5) + 5;
     const candidates = [
-      { x: t.cx + gap, y: t.cy + 4, anchor: 'start' },
+      { x: t.cx + gap, y: t.cy + 3.5, anchor: 'start' },
       { x: t.cx, y: t.cy - gap - 2, anchor: 'middle' },
-      { x: t.cx - gap, y: t.cy + 4, anchor: 'end' },
-      { x: t.cx, y: t.cy + gap + 12, anchor: 'middle' },
+      { x: t.cx - gap, y: t.cy + 3.5, anchor: 'end' },
+      { x: t.cx, y: t.cy + gap + h - 2, anchor: 'middle' },
       { x: t.cx + gap, y: t.cy - gap, anchor: 'start' },
       { x: t.cx - gap, y: t.cy - gap, anchor: 'end' },
-      { x: t.cx + gap, y: t.cy + gap + 10, anchor: 'start' },
-      { x: t.cx - gap, y: t.cy + gap + 10, anchor: 'end' },
-      { x: t.cx, y: t.cy - gap - 18, anchor: 'middle' },
-      { x: t.cx, y: t.cy + gap + 26, anchor: 'middle' },
+      { x: t.cx + gap, y: t.cy + gap + h - 4, anchor: 'start' },
+      { x: t.cx - gap, y: t.cy + gap + h - 4, anchor: 'end' },
+      { x: t.cx, y: t.cy - gap - h - 2, anchor: 'middle' },
+      { x: t.cx, y: t.cy + gap + h + 10, anchor: 'middle' },
     ];
 
     let best = null;
@@ -356,18 +461,29 @@ function place2DLabels(targets, obstacles, bounds) {
 
       const box = { x1, y1, x2, y2 };
       for (const p of placed) {
-        if (boxesOverlap(box, p, 3)) penalty += 100;
+        if (boxesOverlap(box, p, 3)) penalty += 120;
       }
       for (const ob of obstacles) {
         if (ob === t._obstacle) continue;
-        if (boxesOverlap(box, ob, 1)) penalty += 25;
+        if (boxesOverlap(box, ob, 3)) penalty += 70;
+      }
+      for (const ln of avoidLines) {
+        if (segmentIntersectsBox(ln.x1, ln.y1, ln.x2, ln.y2, box, 2)) penalty += 22;
       }
       const dist = Math.hypot((x1 + x2) / 2 - t.cx, (y1 + y2) / 2 - t.cy);
+      const needsLeader = dist > (t.r ?? 5) + w * 0.5 + 14;
+      if (needsLeader) {
+        const anchorX = Math.max(x1, Math.min(x2, t.cx));
+        const anchorY = Math.max(y1, Math.min(y2, t.cy));
+        for (const p of placed) {
+          if (segmentIntersectsBox(t.cx, t.cy, anchorX, anchorY, p, 1)) penalty += 60;
+        }
+      }
       penalty += dist * 0.02;
 
       if (penalty < bestPenalty) {
         bestPenalty = penalty;
-        best = { lx, ly, anchor: c.anchor, box, needsLeader: dist > (t.r ?? 5) + w * 0.5 + 14 };
+        best = { lx, ly, anchor: c.anchor, box, needsLeader };
       }
     }
     placed.push(best.box);
@@ -871,57 +987,222 @@ function metricAttrs(resolved) {
 }
 
 function adaptiveRowMetrics(count, hasWrappedLabels) {
+  // Mode 1 Tufte compact bar-to-row proportions (~60%–65%) at exact 1:1 696px width
   let rowH;
   let barH;
   if (count <= 4) {
-    rowH = 44;
-    barH = 22;
-  } else if (count <= 10) {
-    rowH = 38;
-    barH = 20;
+    rowH = 30;
+    barH = 19;
+  } else if (count <= 8) {
+    rowH = 27;
+    barH = 17;
   } else {
-    rowH = Math.max(32, Math.min(36, Math.round(460 / count)));
-    barH = Math.max(15, Math.min(18, Math.round(rowH * 0.54)));
+    rowH = Math.max(24, Math.min(26, Math.round(320 / count)));
+    barH = Math.max(15, Math.round(rowH * 0.62));
   }
-  if (hasWrappedLabels) rowH = Math.max(rowH, 44);
+  if (hasWrappedLabels) {
+    rowH = Math.max(rowH, 34);
+    barH = Math.max(19, Math.round(rowH * 0.60));
+  }
   return { rowH, barH };
 }
 
-function computeLeftMargin(labels, maxLabelPx = 216, minLeft = 86, maxLeft = 246) {
-  const wrapped = labels.map((lbl) => wrapLabelLines(lbl, maxLabelPx, 12, 2));
-  const maxLineW = Math.max(48, ...wrapped.flatMap((lines) => lines.map((l) => estimateTextWidth(l, 12))));
-  const left = Math.max(minLeft, Math.min(maxLeft, Math.ceil(maxLineW + 22)));
+function computeLeftMargin(
+  labels,
+  maxLabelPx = 156,
+  minLeft = 74,
+  maxLeft = 180,
+  fontSize = CHART_CRAFT_TOKENS.typographyPx.categoryLabel,
+) {
+  const wrapped = labels.map((lbl) => wrapLabelLines(lbl, maxLabelPx, fontSize, 2));
+  const maxLineW = Math.max(44, ...wrapped.flatMap((lines) => lines.map((l) => estimateTextWidth(l, fontSize))));
+  const left = Math.max(minLeft, Math.min(maxLeft, Math.ceil(maxLineW + (fontSize <= 11 ? 18 : 22))));
   const hasWrapped = wrapped.some((lines) => lines.length > 1);
   return { left, wrapped, hasWrapped };
 }
 
-function renderWrappingLegend(items, { xStart, xEnd, yStart, swatch = 'rect' }) {
+function renderWrappingLegend(items, { xStart, xEnd, yStart, swatch = 'rect', compact = true } = {}) {
   let cx = xStart;
   let cy = yStart;
-  const lineH = 22;
+  const fontSize = compact ? CHART_CRAFT_TOKENS.typographyPx.callout : 10.5;
+  const lineH = compact ? 18 : 22;
+  const boxSize = compact ? 8 : 10;
   const parts = [];
   for (const item of items) {
-    const labelW = estimateTextWidth(item.label, 12);
-    const swatchW = item.kind === 'line' ? 20 : 12;
-    const itemW = swatchW + 6 + labelW + 18;
+    const labelW = estimateTextWidth(item.label, fontSize);
+    const swatchW = item.kind === 'line' ? 18 : (boxSize + 2);
+    const itemW = swatchW + 5 + labelW + (compact ? 14 : 18);
     if (cx > xStart && cx + itemW > xEnd) {
       cx = xStart;
       cy += lineH;
     }
     if (item.kind === 'line') {
       parts.push(
-        `<line x1="${coord(cx)}" y1="${coord(cy - 4)}" x2="${coord(cx + 16)}" y2="${coord(cy - 4)}" class="${item.cls}"${item.stroke ? ` style="stroke:${item.stroke}"` : ''}/>`
-        + `<circle cx="${coord(cx + 8)}" cy="${coord(cy - 4)}" r="3.5" class="line-dot is-highlight"/>`,
+        `<line x1="${coord(cx)}" y1="${coord(cy - 3.5)}" x2="${coord(cx + 15)}" y2="${coord(cy - 3.5)}" class="${item.cls}"${item.stroke ? ` style="stroke:${item.stroke}"` : ''}/>`
+        + `<circle cx="${coord(cx + 7.5)}" cy="${coord(cy - 3.5)}" r="3" class="line-dot is-highlight"/>`,
       );
     } else if (item.kind === 'circle' || swatch === 'circle') {
-      parts.push(`<circle cx="${coord(cx + 5)}" cy="${coord(cy - 4)}" r="4.5" class="${item.cls}"/>`);
+      parts.push(`<circle cx="${coord(cx + 4.5)}" cy="${coord(cy - 3.5)}" r="${compact ? 3.8 : 4.5}" class="${item.cls}"${item.fill ? ` style="fill:${item.fill}"` : ''}/>`);
     } else {
-      parts.push(`<rect x="${coord(cx)}" y="${coord(cy - 9)}" width="10" height="10" class="${item.cls}"${item.fill ? ` style="fill:${item.fill}"` : ''}/>`);
+      parts.push(`<rect x="${coord(cx)}" y="${coord(cy - boxSize + 0.5)}" width="${boxSize}" height="${boxSize}" class="${item.cls}"${item.fill ? ` style="fill:${item.fill}"` : ''}/>`);
     }
-    parts.push(`<text x="${coord(cx + swatchW + 5)}" y="${coord(cy)}" class="legend-label">${esc(item.label)}</text>`);
+    parts.push(`<text x="${coord(cx + swatchW + 4)}" y="${coord(cy)}" class="legend-label">${esc(item.label)}</text>`);
     cx += itemW;
   }
-  return { svg: parts.join(''), bottomY: cy + 14 };
+  return { svg: parts.join(''), bottomY: cy + (compact ? 10 : 14) };
+}
+
+function normalizeChartCallouts(chart) {
+  const raw = [];
+  if (chart.callout) {
+    raw.push(typeof chart.callout === 'string' ? { text: chart.callout } : chart.callout);
+  }
+  if (Array.isArray(chart.annotations)) {
+    for (const a of chart.annotations) {
+      if (typeof a === 'string') raw.push({ text: a });
+      else if (a && typeof a === 'object' && a.text) raw.push(a);
+    }
+  }
+  return raw.filter((c) => c && String(c.text ?? '').trim());
+}
+
+/**
+ * Places an editorial callout cleanly in open whitespace with a crisp vertical pointer hairline
+ * (or horizontal hairline for opposite-zero diverging bars) guaranteed NEVER to cross any numeric
+ * bar/point value label box in `avoidBoxes`.
+ */
+function renderVerticalEditorialCallout({
+  targetX,
+  tipY,
+  text,
+  subtext = null,
+  accent = true,
+  bounds,
+  avoidBoxes = [],
+}) {
+  const fontSize = CHART_CRAFT_TOKENS.typographyPx.callout;
+  const maxTextW = Math.max(80, bounds.right - bounds.left - 8);
+  const label = truncateText(String(text).trim(), maxTextW, fontSize);
+  const sub = subtext ? truncateText(String(subtext).trim(), maxTextW, CHART_CRAFT_TOKENS.typographyPx.axisTick) : null;
+  const labelW = estimateTextWidth(label, fontSize);
+  const subW = sub ? estimateTextWidth(sub, CHART_CRAFT_TOKENS.typographyPx.axisTick) : 0;
+  const blockW = Math.max(labelW, subW);
+  const blockH = sub ? 28 : 13;
+
+  // Choose text anchor keeping the callout strictly within [bounds.left, bounds.right]
+  let anchor = 'end';
+  let tx = targetX;
+  if (targetX - blockW < bounds.left) {
+    if (targetX + blockW <= bounds.right) {
+      anchor = 'start';
+      tx = targetX;
+    } else if (targetX - blockW / 2 >= bounds.left && targetX + blockW / 2 <= bounds.right) {
+      anchor = 'middle';
+      tx = targetX;
+    } else {
+      anchor = 'start';
+      tx = bounds.left;
+    }
+  }
+  if (anchor === 'end' && tx > bounds.right) tx = bounds.right;
+
+  // Find clean open whitespace Y strictly above tipY and free of all avoidBoxes
+  const minTextY = bounds.top + 11;
+  const maxTextY = Math.max(minTextY, tipY - (sub ? 25 : 12));
+  const candidateYs = [];
+  for (let yPos = minTextY; yPos <= maxTextY; yPos += 4) candidateYs.push(yPos);
+  if (!candidateYs.length) candidateYs.push(minTextY);
+
+  let chosenY = minTextY;
+  let chosenTipY = tipY;
+  let bestScore = Infinity;
+
+  for (const candY of candidateYs) {
+    const mainBox = makeTextBox(tx, candY, label, { anchor, fontSize, height: 13 });
+    const fullBox = {
+      x1: Math.min(mainBox.x1, anchor === 'end' ? tx - blockW : (anchor === 'middle' ? tx - blockW / 2 : tx)),
+      x2: Math.max(mainBox.x2, anchor === 'start' ? tx + blockW : (anchor === 'middle' ? tx + blockW / 2 : tx)),
+      y1: mainBox.y1,
+      y2: candY + (sub ? 18 : 3),
+    };
+    const lineStartY = candY + (sub ? 19 : 4);
+    const lineEndY = Math.max(lineStartY + 2, tipY);
+
+    let penalty = 0;
+    for (const ab of avoidBoxes) {
+      if (boxesOverlap(fullBox, ab, 3)) penalty += 200;
+      if (lineEndY > lineStartY + 2 && segmentIntersectsBox(targetX, lineStartY, targetX, lineEndY, ab, 2)) {
+        penalty += 300;
+      }
+    }
+    // Prefer higher open whitespace closer to top of plot, with crisp vertical drop
+    penalty += (candY - minTextY) * 0.15;
+    if (penalty < bestScore) {
+      bestScore = penalty;
+      chosenY = candY;
+      chosenTipY = lineEndY;
+    }
+  }
+
+  // Final guarantee: if vertical pointer still intersects any avoidBox, stop pointer strictly above the topmost blocking box
+  const lineStartY = chosenY + (sub ? 19 : 4);
+  let safeEndY = chosenTipY;
+  for (const ab of avoidBoxes) {
+    if (segmentIntersectsBox(targetX, lineStartY, targetX, safeEndY, ab, 2)) {
+      safeEndY = Math.min(safeEndY, ab.y1 - 4);
+    }
+  }
+
+  const clsTone = accent ? ' is-accent' : '';
+  const hasPointer = safeEndY >= lineStartY + 5;
+  const pointerSvg = hasPointer
+    ? `<line x1="${coord(targetX)}" y1="${coord(lineStartY)}" x2="${coord(targetX)}" y2="${coord(safeEndY)}" class="callout-line${clsTone}"/>`
+      + `<circle cx="${coord(targetX)}" cy="${coord(safeEndY)}" r="1.8" class="callout-dot${clsTone}"/>`
+    : '';
+  const subSvg = sub
+    ? `<text x="${coord(tx)}" y="${coord(chosenY + 15.5)}" text-anchor="${anchor}" class="chart-callout-sub">${esc(sub)}</text>`
+    : '';
+  const box = {
+    x1: anchor === 'start' ? tx : (anchor === 'end' ? tx - blockW : tx - blockW / 2),
+    x2: anchor === 'start' ? tx + blockW : (anchor === 'end' ? tx : tx + blockW / 2),
+    y1: chosenY - 11,
+    y2: chosenY + (sub ? 18 : 3),
+  };
+  return {
+    svg: `<g class="editorial-callout"><text x="${coord(tx)}" y="${coord(chosenY)}" text-anchor="${anchor}" class="chart-callout${clsTone}">${esc(label)}</text>${subSvg}${pointerSvg}</g>`,
+    box,
+  };
+}
+
+function heatmapStepInfo(value, min, max) {
+  const stops = SWISS_PALETTE.heatmap5Step;
+  const span = max - min;
+  if (min >= 0 && Math.abs(value) < 1e-12) {
+    return {
+      step: 0,
+      fill: stops[0],
+      fg: '#9A9A92',
+      subFg: '#B5B5AC',
+      isDark: false,
+      isZero: true,
+    };
+  }
+  const norm = span > 1e-12 ? Math.max(0, Math.min(1, (value - min) / span)) : 0.5;
+  let step;
+  if (norm < 0.2) step = 0;
+  else if (norm < 0.4) step = 1;
+  else if (norm < 0.62) step = 2;
+  else if (norm < 0.82) step = 3;
+  else step = 4;
+  const isDark = step >= 3;
+  return {
+    step,
+    fill: stops[step],
+    fg: isDark ? SWISS_PALETTE.surface : SWISS_PALETTE.ink,
+    subFg: isDark ? 'rgba(255,255,255,0.82)' : SWISS_PALETTE.inkMuted,
+    isDark,
+    isZero: false,
+  };
 }
 
 function wrapChartSvg(width, height, chart, plainText, body) {
@@ -932,33 +1213,33 @@ function clampZero(scale) {
   return Math.max(scale.min, Math.min(scale.max, 0));
 }
 
-function computeNegativeLeftReserve(formattedNegLabels, fontSize = 12.5, pad = 20) {
+function computeNegativeLeftReserve(formattedNegLabels, fontSize = CHART_CRAFT_TOKENS.typographyPx.valueLabel, pad = 16) {
   if (!formattedNegLabels || formattedNegLabels.length === 0) return 0;
   const maxW = Math.max(...formattedNegLabels.map((s) => estimateTextWidth(s, fontSize)));
   return Math.ceil(maxW + pad);
 }
 
-function renderHorizontalGrid(ticks, tickLabels, { left, right, width, y, zeroAxis = false }) {
+function renderHorizontalGrid(ticks, tickLabels, { left, right, width, y, zeroAxis = false, tickGap = 8, baselineOffset = 3.5 }) {
   return ticks.map((v, idx) => {
     const isZero = zeroAxis && Math.abs(v) < 1e-9;
     const py = y(v);
     const linePart = isZero
       ? ''
       : `<line x1="${coord(left)}" y1="${coord(py)}" x2="${coord(width - right)}" y2="${coord(py)}" class="grid"/>`;
-    const lblAttrs = isZero ? ' style="font-weight:700;fill:var(--ink)"' : '';
-    return `${linePart}<text x="${coord(left - 10)}" y="${coord(py + 4)}" text-anchor="end" class="axis-label"${lblAttrs}>${esc(tickLabels[idx])}</text>`;
+    const lblAttrs = isZero ? ' style="font-weight:600;fill:var(--ink)"' : '';
+    return `${linePart}<text x="${coord(left - tickGap)}" y="${coord(py + baselineOffset)}" text-anchor="end" class="axis-label"${lblAttrs}>${esc(tickLabels[idx])}</text>`;
   }).join('');
 }
 
-function renderVerticalGrid(ticks, tickLabels, { top, bottom, height, x, zeroAxis = false }) {
+function renderVerticalGrid(ticks, tickLabels, { top, bottom, height, x, zeroAxis = false, labelBottomOffset = 9 }) {
   return ticks.map((v, idx) => {
     const isZero = zeroAxis && Math.abs(v) < 1e-9;
     const px = x(v);
     const linePart = isZero
       ? ''
       : `<line x1="${coord(px)}" y1="${coord(top - 4)}" x2="${coord(px)}" y2="${coord(height - bottom)}" class="grid"/>`;
-    const lblAttrs = isZero ? ' style="font-weight:700;fill:var(--ink)"' : '';
-    return `${linePart}<text x="${coord(px)}" y="${coord(height - 10)}" text-anchor="middle" class="axis-label"${lblAttrs}>${esc(tickLabels[idx])}</text>`;
+    const lblAttrs = isZero ? ' style="font-weight:600;fill:var(--ink)"' : '';
+    return `${linePart}<text x="${coord(px)}" y="${coord(height - labelBottomOffset)}" text-anchor="middle" class="axis-label"${lblAttrs}>${esc(tickLabels[idx])}</text>`;
   }).join('');
 }
 
@@ -974,19 +1255,20 @@ function renderVerticalBenchmark({
   right = 16,
   labelY = null,
   lineTop = null,
+  fontSize = 10,
 }) {
   if (!Number.isFinite(value)) return '';
   const bx = x(value);
   const text = label != null ? String(label) : defaultLabel;
-  const y1 = lineTop ?? (top - 8);
+  const y1 = lineTop ?? (top - 6);
   let textSvg = '';
   if (text) {
-    const labelW = estimateTextWidth(text, 11.5);
-    const rightBound = width - 10;
-    const flipEnd = (bx + 6 + labelW > rightBound) || (bx > width - right - Math.max(85, labelW + 10));
+    const labelW = estimateTextWidth(text, fontSize);
+    const rightBound = width - 8;
+    const flipEnd = (bx + 6 + labelW > rightBound) || (bx > width - right - Math.max(76, labelW + 10));
     const anchor = flipEnd ? 'end' : 'start';
     const tx = flipEnd ? Math.max(labelW + 8, bx - 6) : Math.min(rightBound - labelW, bx + 6);
-    const ly = labelY ?? (top - 12);
+    const ly = labelY ?? (top - 10);
     textSvg = `<text x="${coord(tx)}" y="${coord(ly)}" text-anchor="${anchor}" class="benchmark-label">${esc(text)}</text>`;
   }
   return `<line x1="${coord(bx)}" y1="${coord(y1)}" x2="${coord(bx)}" y2="${coord(height - bottom)}" class="benchmark"/>${textSvg}`;
@@ -1007,7 +1289,7 @@ function renderHorizontalBenchmark({
   const text = label != null ? String(label) : defaultLabel;
   let textSvg = '';
   if (text) {
-    const ly = by - 6 < top + 12 ? by + 15 : by - 6;
+    const ly = by - 5 < top + 11 ? by + 13 : by - 5;
     textSvg = `<text x="${coord(width - right - 4)}" y="${coord(ly)}" text-anchor="end" class="benchmark-label">${esc(text)}</text>`;
   }
   return `<line x1="${coord(left)}" y1="${coord(by)}" x2="${coord(width - right)}" y2="${coord(by)}" class="benchmark"/>${textSvg}`;
@@ -1018,14 +1300,16 @@ function setupCartesianXYPlane(chart, xs, ys, {
   yFmt,
   xBench = null,
   yBench = null,
-  width = 820,
-  height = 388,
+  width = CHART_SVG_WIDTH,
+  height = 322,
   padRatio = 0.12,
-  top = 42,
-  right = 42,
-  minLeft = 68,
+  top = 36,
+  right = 28,
+  minLeft = 54,
   yTitleY = null,
   xBenchLabelY = null,
+  tickFontSize = CHART_CRAFT_TOKENS.typographyPx.axisTick,
+  compact = true,
 }) {
   const xVals = Number.isFinite(xBench) ? [...xs, xBench] : xs;
   const yVals = Number.isFinite(yBench) ? [...ys, yBench] : ys;
@@ -1049,17 +1333,24 @@ function setupCartesianXYPlane(chart, xs, ys, {
 
   const yTickLabels = yScale.ticks.map((v) => formatTickValue(v, yFmt));
   const xTickLabels = xScale.ticks.map((v) => formatTickValue(v, xFmt));
-  const left = Math.max(minLeft, Math.min(130, Math.ceil(Math.max(...yTickLabels.map((t) => estimateTextWidth(t, 12))) + 20)));
-  const bottom = chart.x_label ? 66 : 46;
+  const left = Math.max(minLeft, Math.min(compact ? 108 : 130, Math.ceil(Math.max(...yTickLabels.map((t) => estimateTextWidth(t, tickFontSize))) + (compact ? 14 : 20))));
+  const bottom = compact ? (chart.x_label ? 50 : 34) : (chart.x_label ? 66 : 46);
   const plotW = width - left - right;
   const plotH = height - top - bottom;
   const x = (v) => left + (plotW * (v - xScale.min)) / (xScale.max - xScale.min || 1);
   const y = (v) => top + plotH * (1 - (v - yScale.min) / (yScale.max - yScale.min || 1));
 
-  const yGrid = renderHorizontalGrid(yScale.ticks, yTickLabels, { left, right, width, y });
+  const yGrid = renderHorizontalGrid(yScale.ticks, yTickLabels, {
+    left,
+    right,
+    width,
+    y,
+    tickGap: compact ? 7 : 10,
+    baselineOffset: compact ? 3.5 : 4,
+  });
   const xTicksSvg = xScale.ticks.map((v, idx) => (
-    `<line x1="${coord(x(v))}" y1="${coord(height - bottom)}" x2="${coord(x(v))}" y2="${coord(height - bottom + 5)}" class="axis"/>`
-    + `<text x="${coord(x(v))}" y="${coord(height - bottom + 20)}" text-anchor="middle" class="axis-label">${esc(xTickLabels[idx])}</text>`
+    `<line x1="${coord(x(v))}" y1="${coord(height - bottom)}" x2="${coord(x(v))}" y2="${coord(height - bottom + 4)}" class="axis"/>`
+    + `<text x="${coord(x(v))}" y="${coord(height - bottom + (compact ? 16 : 20))}" text-anchor="middle" class="axis-label">${esc(xTickLabels[idx])}</text>`
   )).join('');
 
   const benchSvg = renderVerticalBenchmark({
@@ -1072,7 +1363,8 @@ function setupCartesianXYPlane(chart, xs, ys, {
     width,
     right,
     lineTop: top,
-    labelY: xBenchLabelY ?? (top + 13),
+    labelY: xBenchLabelY ?? (top + 12),
+    fontSize: tickFontSize,
   }) + renderHorizontalBenchmark({
     value: yBench,
     label: chart.y_benchmark_label ?? null,
@@ -1084,10 +1376,10 @@ function setupCartesianXYPlane(chart, xs, ys, {
   });
 
   const yTitle = chart.y_label
-    ? `<text x="${coord(left)}" y="${coord(yTitleY ?? (top - 18))}" text-anchor="start" class="axis-title">${esc(chart.y_label)}</text>`
+    ? `<text x="${coord(left)}" y="${coord(yTitleY ?? (top - (compact ? 14 : 18)))}" text-anchor="start" class="axis-title">${esc(chart.y_label)}</text>`
     : '';
   const xTitle = chart.x_label
-    ? `<text x="${coord(left + plotW / 2)}" y="${coord(height - 12)}" text-anchor="middle" class="axis-title">${esc(chart.x_label)}</text>`
+    ? `<text x="${coord(left + plotW / 2)}" y="${coord(height - (compact ? 10 : 12))}" text-anchor="middle" class="axis-title">${esc(chart.x_label)}</text>`
     : '';
   const xAxis = `<line x1="${coord(left)}" y1="${coord(height - bottom)}" x2="${coord(width - right)}" y2="${coord(height - bottom)}" class="axis"/>`;
 
@@ -1139,29 +1431,44 @@ function olsTrend(xs, ys) {
 // ============================================================================
 
 function renderBarChart(chart, resolveDatum, plainText) {
-  const data = chart.data.map((d) => ({ ...d, r: resolveDatum(d) }));
-  if (!data.length || data.some((d) => typeof d.r.value !== 'number' || !Number.isFinite(d.r.value))) {
+  const xFmt = formatAxisFmt(chart);
+  const rawData = chart.data.map((d) => ({ ...d, r: resolveDatum(d) }));
+  if (!rawData.length || rawData.some((d) => typeof d.r.value !== 'number' || !Number.isFinite(d.r.value))) {
     throw new Error(`Chart ${chart.title} contains non-numeric or empty bar data.`);
   }
-  const width = 820;
-  const xFmt = formatAxisFmt(chart);
-  const { left: labelColW, wrapped, hasWrapped } = computeLeftMargin(data.map((d) => d.label));
+  const vals = rawData.map((d) => d.r.value);
+  const minDigits = inferAlignedMinDigits(vals, xFmt);
+  const data = rawData.map((d) => {
+    if (d.r.metricId) return d;
+    const itemFmt = {
+      format: d.format ?? xFmt.format,
+      input_scale: d.input_scale ?? xFmt.input_scale,
+      unit: d.unit ?? xFmt.unit,
+      digits: d.digits ?? xFmt.digits,
+    };
+    const aligned = formatChartNumber(d.r.value, itemFmt, { minDigits });
+    return { ...d, r: { ...d.r, formatted: aligned.formatted } };
+  });
+
+  const width = CHART_SVG_WIDTH;
+  const catFontPx = CHART_CRAFT_TOKENS.typographyPx.categoryLabel;
+  const valFontPx = CHART_CRAFT_TOKENS.typographyPx.valueLabel;
+  const { left: labelColW, wrapped, hasWrapped } = computeLeftMargin(data.map((d) => d.label), 160, 74, 182, catFontPx);
   const negValues = data.filter((d) => d.r.value < 0);
   const posValues = data.filter((d) => d.r.value >= 0);
   const hasNeg = negValues.length > 0;
-  const negReserve = computeNegativeLeftReserve(negValues.map((d) => d.r.formatted), 12.5, 20);
+  const negReserve = computeNegativeLeftReserve(negValues.map((d) => d.r.formatted), valFontPx, 16);
   const plotLeft = labelColW + negReserve;
   const maxPosW = posValues.length
-    ? Math.max(48, ...posValues.map((d) => estimateTextWidth(d.r.formatted, 12.5)))
-    : 28;
-  const right = Math.max(hasNeg ? 40 : 72, Math.ceil(maxPosW + 22));
+    ? Math.max(40, ...posValues.map((d) => estimateTextWidth(d.r.formatted, valFontPx)))
+    : 26;
+  const right = Math.max(hasNeg ? 36 : 56, Math.ceil(maxPosW + 18));
   const hasBench = Number.isFinite(chart.benchmark);
-  const top = hasBench ? 34 : 18;
-  const bottom = hasNeg ? 30 : 20;
-  const { rowH, barH } = adaptiveRowMetrics(data.length, hasWrapped);
-  const height = Math.max(168, top + data.length * rowH + bottom);
+  const top = hasBench ? 28 : 14;
+  const bottom = hasNeg ? 26 : 14;
+  const { rowH, barH } = adaptiveRowMetrics(data.length, hasWrapped, { compact: true });
+  const height = Math.max(132, top + data.length * rowH + bottom);
 
-  const vals = data.map((d) => d.r.value);
   const allVals = hasBench ? [...vals, chart.benchmark] : vals;
   const scale = computeAxisScale(allVals, {
     zeroBaseline: true,
@@ -1171,7 +1478,7 @@ function renderBarChart(chart, resolveDatum, plainText) {
     label: `${chart.title}:x`,
   });
   const span = scale.max - scale.min || 1;
-  const plotW = Math.max(180, width - plotLeft - right);
+  const plotW = Math.max(160, width - plotLeft - right);
   const x = (v) => plotLeft + (plotW * (v - scale.min)) / span;
   const zeroX = x(clampZero(scale));
 
@@ -1179,10 +1486,10 @@ function renderBarChart(chart, resolveDatum, plainText) {
     ? renderVerticalGrid(
       scale.ticks,
       scale.ticks.map((v) => formatTickValue(v, xFmt)),
-      { top, bottom, height, x, zeroAxis: true },
+      { top, bottom, height, x, zeroAxis: true, labelBottomOffset: 8 },
     )
     : '';
-  const baseline = `<line x1="${coord(zeroX)}" y1="${coord(top - 6)}" x2="${coord(zeroX)}" y2="${coord(height - bottom)}" class="axis"/>`;
+  const baseline = `<line x1="${coord(zeroX)}" y1="${coord(top - 4)}" x2="${coord(zeroX)}" y2="${coord(height - bottom)}" class="axis"/>`;
 
   const benchSvg = hasBench
     ? renderVerticalBenchmark({
@@ -1195,6 +1502,9 @@ function renderBarChart(chart, resolveDatum, plainText) {
       height,
       width,
       right,
+      lineTop: top - 4,
+      labelY: top - 10,
+      fontSize: CHART_CRAFT_TOKENS.typographyPx.axisTick,
     })
     : '';
 
@@ -1212,67 +1522,91 @@ function renderBarChart(chart, resolveDatum, plainText) {
     const barCls = v < 0
       ? (isFocalNeg ? 'bar is-negative' : 'bar is-negative-soft')
       : (hi ? 'bar is-highlight' : 'bar');
-    const valX = v >= 0 ? x(v) + 8 : x(v) - 8;
+    const valX = v >= 0 ? x(v) + 6 : x(v) - 6;
     const valAnchor = v >= 0 ? 'start' : 'end';
     const valCls = v < 0
       ? (isFocalNeg ? 'chart-value is-negative' : 'chart-value is-muted')
       : (hi ? (hasNeg ? 'chart-value is-strong' : 'chart-value is-accent') : 'chart-value');
-    return renderMultilineText(wrapped[i], labelColW - 12, yMid)
+    const focusAttr = (hi || isFocalNeg) ? ' data-focus="true"' : '';
+    return renderMultilineText(wrapped[i], labelColW - 10, yMid, { cls: 'chart-label', extraAttrs: focusAttr, lineHeight: 13, baselineOffset: 3.5 })
       + `<rect x="${coord(x1)}" y="${coord(barY)}" width="${coord(w)}" height="${coord(barH)}" class="${barCls}"/>`
-      + `<text x="${coord(valX)}" y="${coord(yMid + 4.5)}" text-anchor="${valAnchor}" class="${valCls}"${metricAttrs(d.r)}>${esc(d.r.formatted)}</text>`;
+      + `<text x="${coord(valX)}" y="${coord(yMid + 3.5)}" text-anchor="${valAnchor}" class="${valCls}"${metricAttrs(d.r)}>${esc(d.r.formatted)}</text>`;
   }).join('');
 
   return wrapChartSvg(width, height, chart, plainText, `${gridSvg}${benchSvg}${rows}${baseline}`);
 }
 
 function renderDivergingBarChart(chart, resolveDatum, plainText) {
-  const data = chart.data.map((d) => ({ ...d, r: resolveDatum(d) }));
-  if (!data.length || data.some((d) => typeof d.r.value !== 'number' || !Number.isFinite(d.r.value))) {
+  const xFmt = formatAxisFmt(chart);
+  const rawData = chart.data.map((d) => ({ ...d, r: resolveDatum(d) }));
+  if (!rawData.length || rawData.some((d) => typeof d.r.value !== 'number' || !Number.isFinite(d.r.value))) {
     throw new Error(`Chart ${chart.title} contains non-numeric or empty diverging-bar data.`);
   }
-  const width = 820;
-  const xFmt = formatAxisFmt(chart);
-  const { left: labelColW, wrapped, hasWrapped } = computeLeftMargin(data.map((d) => d.label), 196, 86, 222);
+  const minDigits = inferAlignedMinDigits(rawData.map((d) => d.r.value), xFmt);
+  const data = rawData.map((d) => {
+    const itemFmt = {
+      format: d.format ?? xFmt.format,
+      input_scale: d.input_scale ?? xFmt.input_scale,
+      unit: d.unit ?? xFmt.unit,
+      digits: d.digits ?? xFmt.digits,
+    };
+    const signedFmt = formatChartNumber(d.r.value, itemFmt, { signed: true, minDigits });
+    return { ...d, signedFmt };
+  });
+
+  const width = CHART_SVG_WIDTH;
+  const catFontPx = CHART_CRAFT_TOKENS.typographyPx.categoryLabel;
+  const valFontPx = CHART_CRAFT_TOKENS.typographyPx.valueLabel;
+  const labelDisplays = data.map((d) => (d.n != null ? `${d.label} (${d.n})` : d.label));
+  const { left: labelColW, wrapped, hasWrapped } = computeLeftMargin(labelDisplays, 152, 76, 174, catFontPx);
 
   const negValues = data.filter((d) => d.r.value < 0);
   const posValues = data.filter((d) => d.r.value >= 0);
   const negReserve = computeNegativeLeftReserve(
-    negValues.map((d) => formatChartNumber(d.r.value, d, { signed: true }).formatted),
-    12.5,
-    20,
+    negValues.map((d) => d.signedFmt.formatted),
+    valFontPx,
+    18,
   );
   const maxPosLabelW = posValues.length
-    ? Math.max(...posValues.map((d) => estimateTextWidth(formatChartNumber(d.r.value, d, { signed: true }).formatted, 12.5)))
-    : 40;
+    ? Math.max(...posValues.map((d) => estimateTextWidth(d.signedFmt.formatted, valFontPx)))
+    : 34;
 
   const plotLeft = labelColW + (negValues.length ? negReserve : 10);
-  const right = Math.max(66, Math.ceil(maxPosLabelW + 22));
-  const top = Number.isFinite(chart.benchmark) ? 34 : 28;
-  const bottom = 30;
-  const { rowH, barH } = adaptiveRowMetrics(data.length, hasWrapped);
-  const height = Math.max(176, top + data.length * rowH + bottom);
+  const right = Math.max(48, Math.ceil(maxPosLabelW + 18));
+  const hasBench = Number.isFinite(chart.benchmark);
+  const hasZoneHints = Boolean(chart.negative_label || chart.positive_label);
+  const callouts = normalizeChartCallouts(chart);
+  const top = (hasBench || hasZoneHints) ? 28 : 18;
+  const bottom = 26;
+  const { rowH, barH } = adaptiveRowMetrics(data.length, hasWrapped, { compact: true });
+  const height = Math.max(146, top + data.length * rowH + bottom);
 
   const vals = data.map((d) => d.r.value);
-  const allVals = Number.isFinite(chart.benchmark) ? [...vals, chart.benchmark, 0] : [...vals, 0];
+  const allVals = hasBench ? [...vals, chart.benchmark, 0] : [...vals, 0];
   const scale = computeAxisScale(allVals, {
     zeroBaseline: true,
     minOverride: chart.x_min ?? null,
     maxOverride: chart.x_max ?? null,
-    padRatio: 0.05,
+    padRatio: 0.06,
     label: `${chart.title}:x`,
   });
-  const plotW = Math.max(180, width - plotLeft - right);
+  const plotW = Math.max(160, width - plotLeft - right);
   const x = (v) => plotLeft + (plotW * (v - scale.min)) / (scale.max - scale.min || 1);
   const zeroX = x(clampZero(scale));
 
   const gridSvg = renderVerticalGrid(
     scale.ticks,
     scale.ticks.map((v) => formatTickValue(v, xFmt)),
-    { top, bottom, height, x, zeroAxis: true },
+    { top, bottom, height, x, zeroAxis: true, labelBottomOffset: 8 },
   );
-  const zeroLine = `<line x1="${coord(zeroX)}" y1="${coord(top - 6)}" x2="${coord(zeroX)}" y2="${coord(height - bottom)}" class="axis"/>`;
+  const zeroLine = `<line x1="${coord(zeroX)}" y1="${coord(top - 4)}" x2="${coord(zeroX)}" y2="${coord(height - bottom)}" class="axis"/>`;
 
-  const benchSvg = Number.isFinite(chart.benchmark)
+  const zoneHintsSvg = hasZoneHints
+    ? (chart.negative_label ? `<text x="${coord(zeroX - 8)}" y="${coord(top - 10)}" text-anchor="end" class="zone-label is-negative">${esc(chart.negative_label)}</text>` : '')
+      + (chart.positive_label ? `<text x="${coord(zeroX + 8)}" y="${coord(top - 10)}" text-anchor="start" class="zone-label">${esc(chart.positive_label)}</text>` : '')
+    : '';
+
+  const benchSvg = hasBench
     ? renderVerticalBenchmark({
       value: chart.benchmark,
       label: chart.benchmark_label ?? null,
@@ -1283,17 +1617,19 @@ function renderDivergingBarChart(chart, resolveDatum, plainText) {
       height,
       width,
       right,
-      lineTop: top - 6,
+      lineTop: top - 4,
       labelY: top - 10,
+      fontSize: CHART_CRAFT_TOKENS.typographyPx.axisTick,
     })
     : '';
 
   const hasExplicitNegHi = negValues.some((d) => d.highlight === true || chart.highlight === d.label);
   const deepestNegVal = negValues.length ? Math.min(...negValues.map((d) => d.r.value)) : 0;
 
+  const rowMeta = [];
+  const avoidBoxes = [];
   const rows = data.map((d, i) => {
     const v = d.r.value;
-    const signedFmt = formatChartNumber(v, d, { signed: true });
     const x1 = Math.min(zeroX, x(v));
     const w = Math.max(2, Math.abs(x(v) - zeroX));
     const yMid = top + i * rowH + rowH / 2;
@@ -1302,55 +1638,135 @@ function renderDivergingBarChart(chart, resolveDatum, plainText) {
     const isFocalNeg = v < 0 && (hi || (!hasExplicitNegHi && v === deepestNegVal));
     const barCls = v < 0
       ? (isFocalNeg ? 'bar is-negative' : 'bar is-negative-soft')
-      : (hi ? 'bar is-highlight' : 'bar is-positive-soft');
-    const valX = v >= 0 ? x(v) + 8 : x(v) - 8;
+      : (hi ? 'bar is-positive-focus' : 'bar is-positive-soft');
+    const valX = v >= 0 ? x(v) + 6 : x(v) - 6;
     const valAnchor = v >= 0 ? 'start' : 'end';
-    const valCls = v < 0 ? 'chart-value is-negative' : (hi ? 'chart-value is-strong' : 'chart-value');
-    return renderMultilineText(wrapped[i], labelColW - 12, yMid)
+    const valCls = v < 0
+      ? 'chart-value is-negative'
+      : (hi ? 'chart-value is-strong' : 'chart-value');
+    const valSoftAttr = v < 0 && !isFocalNeg ? ' data-soft="true"' : '';
+    const focusAttr = (hi || isFocalNeg) ? ' data-focus="true"' : '';
+    const labelSvg = (wrapped[i].length === 1 && d.n != null)
+      ? `<text x="${coord(labelColW - 10)}" y="${coord(yMid + 3.5)}" text-anchor="end" class="chart-label"${focusAttr}>${esc(d.label)}<tspan font-size="10" fill="${SWISS_PALETTE.inkMuted}"> (${esc(d.n)})</tspan></text>`
+      : renderMultilineText(wrapped[i], labelColW - 10, yMid, { cls: 'chart-label', extraAttrs: focusAttr, lineHeight: 13, baselineOffset: 3.5 });
+
+    const valBox = makeTextBox(valX, yMid + 3.5, d.signedFmt.formatted, { anchor: valAnchor, fontSize: valFontPx, height: 13 });
+    avoidBoxes.push(valBox, { x1, y1: barY, x2: x1 + w, y2: barY + barH });
+    rowMeta.push({ d, i, v, yMid, barY, x1, w, hi, isFocalNeg });
+
+    return labelSvg
       + `<rect x="${coord(x1)}" y="${coord(barY)}" width="${coord(w)}" height="${coord(barH)}" class="${barCls}"/>`
-      + `<text x="${coord(valX)}" y="${coord(yMid + 4.5)}" text-anchor="${valAnchor}" class="${valCls}"${metricAttrs(d.r)}>${esc(signedFmt.formatted)}</text>`;
+      + `<text x="${coord(valX)}" y="${coord(yMid + 3.5)}" text-anchor="${valAnchor}" class="${valCls}"${valSoftAttr}${metricAttrs(d.r)}>${esc(d.signedFmt.formatted)}</text>`;
   }).join('');
 
-  return wrapChartSvg(width, height, chart, plainText, `${gridSvg}${benchSvg}${rows}${zeroLine}`);
+  // Open-whitespace callout rendering (opposite side of 0-axis for negative rows, guaranteed 0 label crossing)
+  const calloutParts = [];
+  for (const c of callouts) {
+    const targetRow = rowMeta.find((rm) => rm.d.label === c.target)
+      ?? rowMeta.find((rm) => rm.isFocalNeg)
+      ?? rowMeta.find((rm) => rm.hi)
+      ?? rowMeta[0];
+    if (!targetRow) continue;
+    const mainFont = CHART_CRAFT_TOKENS.typographyPx.callout;
+    const subFont = CHART_CRAFT_TOKENS.typographyPx.axisTick;
+    const rightSpaceStart = zeroX + 10;
+    const rightSpaceAvail = (width - 8) - rightSpaceStart;
+    if (targetRow.v < 0 && rightSpaceAvail >= 110) {
+      const lineLen = Math.min(54, Math.max(22, Math.round(rightSpaceAvail * 0.22)));
+      const lineX1 = rightSpaceStart;
+      const lineX2 = rightSpaceStart + lineLen;
+      const txtX = lineX2 + 6;
+      const maxTxtW = Math.max(64, (width - 8) - txtX);
+      const mainTxt = truncateText(String(c.text).trim(), maxTxtW, mainFont);
+      const subTxt = c.subtext ? truncateText(String(c.subtext).trim(), maxTxtW, subFont) : null;
+      const mainY = subTxt ? targetRow.yMid - 2 : targetRow.yMid + 3.5;
+      const subY = targetRow.yMid + 13.5;
+      const blockW = Math.max(estimateTextWidth(mainTxt, mainFont), subTxt ? estimateTextWidth(subTxt, subFont) : 0);
+      const callBox = {
+        x1: txtX,
+        x2: txtX + blockW,
+        y1: mainY - 11,
+        y2: subTxt ? subY + 3 : mainY + 3,
+      };
+      const lineClean = !avoidBoxes.some((ab) => segmentIntersectsBox(lineX1, targetRow.yMid, lineX2, targetRow.yMid, ab, 1.5));
+      const boxClean = !avoidBoxes.some((ab) => boxesOverlap(callBox, ab, 2));
+      if (lineClean && boxClean) {
+        avoidBoxes.push(callBox);
+        calloutParts.push(
+          `<g class="editorial-callout">`
+          + `<line x1="${coord(lineX1)}" y1="${coord(targetRow.yMid)}" x2="${coord(lineX2)}" y2="${coord(targetRow.yMid)}" class="callout-line"/>`
+          + `<text x="${coord(txtX)}" y="${coord(mainY)}" text-anchor="start" class="chart-callout">${esc(mainTxt)}</text>`
+          + (subTxt ? `<text x="${coord(txtX)}" y="${coord(subY)}" text-anchor="start" class="chart-callout-sub">${esc(subTxt)}</text>` : '')
+          + `</g>`,
+        );
+      }
+    }
+  }
+
+  return wrapChartSvg(width, height, chart, plainText, `${gridSvg}${zoneHintsSvg}${benchSvg}${rows}${calloutParts.join('')}${zeroLine}`);
 }
 
 function renderDotChart(chart, resolveDatum, plainText) {
-  const data = chart.data.map((d) => ({ ...d, r: resolveDatum(d) }));
-  if (!data.length || data.some((d) => typeof d.r.value !== 'number' || !Number.isFinite(d.r.value))) {
+  const xFmt = formatAxisFmt(chart);
+  const rawData = chart.data.map((d) => ({ ...d, r: resolveDatum(d) }));
+  if (!rawData.length || rawData.some((d) => typeof d.r.value !== 'number' || !Number.isFinite(d.r.value))) {
     throw new Error(`Chart ${chart.title} contains non-numeric or empty dot data.`);
   }
-  const width = 820;
-  const { left, wrapped, hasWrapped } = computeLeftMargin(data.map((d) => d.label));
-  const maxValW = Math.max(50, ...data.map((d) => estimateTextWidth(d.r.formatted, 12.5)));
-  const right = Math.max(76, Math.ceil(maxValW + 24));
-  const hasBench = Number.isFinite(chart.benchmark);
-  const top = hasBench ? 34 : 20;
-  const xFmt = formatAxisFmt(chart);
+  const vals = rawData.map((d) => d.r.value);
+  const minDigits = inferAlignedMinDigits(vals, xFmt);
+  const data = rawData.map((d) => {
+    if (d.r.metricId) return d;
+    const itemFmt = {
+      format: d.format ?? xFmt.format,
+      input_scale: d.input_scale ?? xFmt.input_scale,
+      unit: d.unit ?? xFmt.unit,
+      digits: d.digits ?? xFmt.digits,
+    };
+    const aligned = formatChartNumber(d.r.value, itemFmt, { minDigits });
+    return { ...d, r: { ...d.r, formatted: aligned.formatted } };
+  });
 
-  const vals = data.map((d) => d.r.value);
+  const width = CHART_SVG_WIDTH;
+  const catFontPx = CHART_CRAFT_TOKENS.typographyPx.categoryLabel;
+  const valFontPx = CHART_CRAFT_TOKENS.typographyPx.valueLabel;
+  const tickFontPx = CHART_CRAFT_TOKENS.typographyPx.axisTick;
+  const { left: labelColW, wrapped, hasWrapped } = computeLeftMargin(data.map((d) => d.label), 156, 74, 180, catFontPx);
+  const negValues = data.filter((d) => d.r.value < 0);
+  const posValues = data.filter((d) => d.r.value >= 0);
+  const hasNeg = negValues.length > 0;
+  const negReserve = computeNegativeLeftReserve(negValues.map((d) => d.r.formatted), valFontPx, 18);
+  const plotLeft = labelColW + negReserve;
+  const maxPosW = posValues.length
+    ? Math.max(40, ...posValues.map((d) => estimateTextWidth(d.r.formatted, valFontPx)))
+    : 28;
+  const right = Math.max(54, Math.ceil(maxPosW + 18));
+  const hasBench = Number.isFinite(chart.benchmark);
+  const top = hasBench ? 28 : 14;
+  const bottom = 26;
+
   const allVals = hasBench ? [...vals, chart.benchmark] : vals;
   const scale = computeAxisScale(allVals, {
     zeroBaseline: chart.zero_baseline,
     minOverride: chart.x_min ?? null,
     maxOverride: chart.x_max ?? null,
-    padRatio: 0.03,
+    padRatio: 0.04,
     targetTicks: 5,
     label: `${chart.title}:x`,
   });
 
-  const nonZeroBase = Math.abs(scale.min) > 1e-12;
-  const bottom = nonZeroBase ? 36 : 22;
-  const { rowH } = adaptiveRowMetrics(data.length, hasWrapped);
-  const height = Math.max(176, top + data.length * rowH + bottom);
-  const plotW = width - left - right;
-  const x = (v) => left + (plotW * (v - scale.min)) / (scale.max - scale.min || 1);
-  const stemBaseX = scale.min <= 0 && scale.max >= 0 ? x(0) : left;
+  const { rowH } = adaptiveRowMetrics(data.length, hasWrapped, { compact: true });
+  const height = Math.max(132, top + data.length * rowH + bottom);
+  const plotW = Math.max(160, width - plotLeft - right);
+  const x = (v) => plotLeft + (plotW * (v - scale.min)) / (scale.max - scale.min || 1);
+  const stemBaseX = scale.min <= 0 && scale.max >= 0 ? x(0) : plotLeft;
 
-  const baseline = `<line x1="${coord(stemBaseX)}" y1="${coord(top - 6)}" x2="${coord(stemBaseX)}" y2="${coord(height - bottom)}" class="axis"/>`;
-  const bottomTicks = nonZeroBase
-    ? `<line x1="${coord(left)}" y1="${coord(height - bottom)}" x2="${coord(width - right)}" y2="${coord(height - bottom)}" class="axis"/>`
-      + scale.ticks.map((v) => `<text x="${coord(x(v))}" y="${coord(height - 10)}" text-anchor="middle" class="axis-label">${esc(formatTickValue(v, xFmt))}</text>`).join('')
-    : '';
+  const gridSvg = renderVerticalGrid(
+    scale.ticks,
+    scale.ticks.map((v) => formatTickValue(v, xFmt)),
+    { top, bottom, height, x, zeroAxis: hasNeg, labelBottomOffset: 8 },
+  );
+  const baseline = `<line x1="${coord(stemBaseX)}" y1="${coord(top - 4)}" x2="${coord(stemBaseX)}" y2="${coord(height - bottom)}" class="axis"/>`;
+  const bottomAxis = `<line x1="${coord(plotLeft)}" y1="${coord(height - bottom)}" x2="${coord(width - right)}" y2="${coord(height - bottom)}" class="axis"/>`;
 
   const benchSvg = hasBench
     ? renderVerticalBenchmark({
@@ -1363,30 +1779,58 @@ function renderDotChart(chart, resolveDatum, plainText) {
       height,
       width,
       right,
+      lineTop: top - 4,
+      labelY: top - 10,
+      fontSize: tickFontPx,
     })
     : '';
 
   const rows = data.map((d, i) => {
+    const v = d.r.value;
     const yMid = top + i * rowH + rowH / 2;
-    const cx = x(d.r.value);
+    const cx = x(v);
     const hi = d.highlight === true || chart.highlight === d.label;
-    return renderMultilineText(wrapped[i], left - 12, yMid)
+    const dotCls = v < 0
+      ? 'dot is-negative'
+      : (hi ? (hasNeg ? 'dot is-strong' : 'dot is-highlight') : 'dot');
+    const valX = v < 0 ? cx - 9 : cx + (hi ? 9 : 8);
+    const valAnchor = v < 0 ? 'end' : 'start';
+    const valCls = v < 0
+      ? 'chart-value is-negative'
+      : (hi ? (hasNeg ? 'chart-value is-strong' : 'chart-value is-accent') : 'chart-value');
+    const focusAttr = (hi || v < 0) ? ' data-focus="true"' : '';
+    return renderMultilineText(wrapped[i], labelColW - 10, yMid, { cls: 'chart-label', extraAttrs: focusAttr, lineHeight: 13, baselineOffset: 3.5 })
       + `<line x1="${coord(stemBaseX)}" y1="${coord(yMid)}" x2="${coord(cx)}" y2="${coord(yMid)}" class="dot-stem"/>`
-      + `<circle cx="${coord(cx)}" cy="${coord(yMid)}" r="${hi ? 6.5 : 5}" class="dot${hi ? ' is-highlight' : ''}"${metricAttrs(d.r)}/>`
-      + `<text x="${coord(cx + (hi ? 12 : 10))}" y="${coord(yMid + 4.5)}" text-anchor="start" class="chart-value${hi ? ' is-accent' : ''}">${esc(d.r.formatted)}</text>`;
+      + `<circle cx="${coord(cx)}" cy="${coord(yMid)}" r="${hi ? 4.8 : 3.8}" class="${dotCls}"${metricAttrs(d.r)}/>`
+      + `<text x="${coord(valX)}" y="${coord(yMid + 3.5)}" text-anchor="${valAnchor}" class="${valCls}">${esc(d.r.formatted)}</text>`;
   }).join('');
 
-  return wrapChartSvg(width, height, chart, plainText, `${baseline}${bottomTicks}${benchSvg}${rows}`);
+  return wrapChartSvg(width, height, chart, plainText, `${gridSvg}${bottomAxis}${benchSvg}${rows}${baseline}`);
 }
 
 function renderLineChart(chart, resolveDatum, plainText) {
-  const data = chart.data.map((d) => ({ ...d, r: resolveDatum(d) }));
-  if (!data.length || data.some((d) => typeof d.r.value !== 'number' || !Number.isFinite(d.r.value))) {
+  const yFmt = formatAxisFmt(chart);
+  const rawData = chart.data.map((d) => ({ ...d, r: resolveDatum(d) }));
+  if (!rawData.length || rawData.some((d) => typeof d.r.value !== 'number' || !Number.isFinite(d.r.value))) {
     throw new Error(`Chart ${chart.title} contains non-numeric or empty line data.`);
   }
-  const width = 820;
-  const height = 344;
-  const yFmt = formatAxisFmt(chart);
+  const rawVals = rawData.map((d) => d.r.value);
+  const minDigits = inferAlignedMinDigits(rawVals, yFmt);
+  const data = rawData.map((d) => {
+    if (d.r.metricId) return d;
+    const itemFmt = {
+      format: d.format ?? yFmt.format,
+      input_scale: d.input_scale ?? yFmt.input_scale,
+      unit: d.unit ?? yFmt.unit,
+      digits: d.digits ?? yFmt.digits,
+    };
+    const aligned = formatChartNumber(d.r.value, itemFmt, { minDigits });
+    return { ...d, r: { ...d.r, formatted: aligned.formatted } };
+  });
+
+  const width = CHART_SVG_WIDTH;
+  const tickFontPx = CHART_CRAFT_TOKENS.typographyPx.axisTick;
+  const valFontPx = CHART_CRAFT_TOKENS.typographyPx.valueLabel;
 
   const bandByLabel = new Map();
   if (Array.isArray(chart.confidence_band)) {
@@ -1404,7 +1848,15 @@ function renderLineChart(chart, resolveDatum, plainText) {
   });
   const hasBand = bandPoints.every((b) => b !== null);
 
-  const rawVals = data.map((d) => d.r.value);
+  const callouts = [
+    ...normalizeChartCallouts(chart),
+    ...data.filter((d) => typeof d.annotation === 'string' && d.annotation.trim()).map((d) => ({
+      target: d.label,
+      text: d.annotation.trim(),
+    })),
+  ];
+  const hasCallout = callouts.length > 0;
+
   const allVals = [...rawVals];
   if (hasBand) {
     for (const b of bandPoints) allVals.push(b.low, b.high);
@@ -1415,21 +1867,22 @@ function renderLineChart(chart, resolveDatum, plainText) {
     zeroBaseline: chart.zero_baseline,
     minOverride: chart.y_min ?? null,
     maxOverride: chart.y_max ?? null,
-    padRatio: 0.12,
+    padRatio: hasCallout ? 0.28 : 0.12,
     targetTicks: 5,
     label: `${chart.title}:y`,
   });
 
   const tickLabels = scale.ticks.map((v) => formatTickValue(v, yFmt));
-  const maxTickW = Math.max(40, ...tickLabels.map((t) => estimateTextWidth(t, 12)));
-  const left = Math.max(66, Math.min(126, Math.ceil(maxTickW + 18)));
-  const lastValW = estimateTextWidth(data.at(-1).r.formatted, 12.5);
-  const right = Math.max(54, Math.min(112, Math.ceil(lastValW + 18)));
+  const maxTickW = Math.max(32, ...tickLabels.map((t) => estimateTextWidth(t, tickFontPx)));
+  const left = Math.max(46, Math.min(102, Math.ceil(maxTickW + 14)));
+  const lastValW = estimateTextWidth(data.at(-1).r.formatted, valFontPx);
+  const right = Math.max(44, Math.min(92, Math.ceil(lastValW + 14)));
   const hasEvents = Array.isArray(chart.events) && chart.events.length > 0;
   const hasShaded = (Array.isArray(chart.shaded_periods) && chart.shaded_periods.length > 0)
     || (Array.isArray(chart.partial_periods) && chart.partial_periods.length > 0);
-  const top = (chart.y_label || hasEvents || hasShaded) ? 48 : 34;
-  const bottom = 52;
+  const top = (chart.y_label || hasEvents || hasShaded ? 38 : 22) + (hasCallout ? 18 : 0);
+  const bottom = 36;
+  const height = hasCallout ? 286 : 264;
 
   const plotW = width - left - right;
   const plotH = height - top - bottom;
@@ -1438,6 +1891,7 @@ function renderLineChart(chart, resolveDatum, plainText) {
 
   const periods = chart.shaded_periods ?? chart.partial_periods ?? [];
   const labelToIdx = new Map(data.map((d, i) => [String(d.label), i]));
+  const avoidBoxes = [];
   const shadedSvg = periods.map((p) => {
     const startIdx = typeof p === 'string' ? labelToIdx.get(p) : labelToIdx.get(String(p.start ?? p.label));
     const endIdx = typeof p === 'string' ? startIdx : labelToIdx.get(String(p.end ?? p.start ?? p.label));
@@ -1445,15 +1899,25 @@ function renderLineChart(chart, resolveDatum, plainText) {
     const stepW = data.length > 1 ? plotW / (data.length - 1) : 40;
     const x1 = Math.max(left, x(Math.min(startIdx, endIdx)) - stepW * 0.25);
     const x2 = Math.min(width - right, x(Math.max(startIdx, endIdx)) + stepW * 0.15);
-    const cap = typeof p === 'object' && p.label ? `<text x="${coord((x1 + x2) / 2)}" y="${coord(top - 10)}" text-anchor="middle" class="benchmark-label">${esc(p.label)}</text>` : '';
+    const cx = (x1 + x2) / 2;
+    let cap = '';
+    if (typeof p === 'object' && p.label) {
+      const capY = top - 8;
+      avoidBoxes.push(makeTextBox(cx, capY, p.label, { anchor: 'middle', fontSize: tickFontPx, height: 12 }));
+      cap = `<text x="${coord(cx)}" y="${coord(capY)}" text-anchor="middle" class="benchmark-label">${esc(p.label)}</text>`;
+    }
     return `<rect x="${coord(x1)}" y="${coord(top)}" width="${coord(Math.max(6, x2 - x1))}" height="${coord(plotH)}" class="shaded-period"/>${cap}`;
   }).join('');
 
-  const gridSvg = renderHorizontalGrid(scale.ticks, tickLabels, { left, right, width, y });
+  const gridSvg = renderHorizontalGrid(scale.ticks, tickLabels, { left, right, width, y, tickGap: 7, baselineOffset: 3.5 });
 
+  const yTitleY = (hasEvents || hasShaded || hasCallout) ? Math.max(12, top - 22) : Math.max(12, top - 12);
   const yTitleSvg = chart.y_label
-    ? `<text x="${coord(left)}" y="${coord(top - 24)}" text-anchor="start" class="axis-title">${esc(chart.y_label)}</text>`
+    ? `<text x="${coord(left)}" y="${coord(yTitleY)}" text-anchor="start" class="axis-title">${esc(chart.y_label)}</text>`
     : '';
+  if (chart.y_label) {
+    avoidBoxes.push(makeTextBox(left, yTitleY, chart.y_label, { anchor: 'start', fontSize: CHART_CRAFT_TOKENS.typographyPx.callout, height: 13 }));
+  }
 
   const benchSvg = Number.isFinite(chart.benchmark)
     ? renderHorizontalBenchmark({
@@ -1468,16 +1932,20 @@ function renderLineChart(chart, resolveDatum, plainText) {
     })
     : '';
 
+  const eventIdxSet = new Set();
   const eventsSvg = (chart.events ?? []).map((ev) => {
     const idx = labelToIdx.get(String(ev.label ?? ev.x_label));
     if (idx == null) return '';
+    eventIdxSet.add(idx);
     const ex = x(idx);
     const evText = String(ev.text ?? ev.label ?? '');
-    const evW = estimateTextWidth(evText, 11.5);
+    const evW = estimateTextWidth(evText, tickFontPx);
     const anchor = ex + evW / 2 > width - right - 4 ? 'end' : (ex - evW / 2 < left + 4 ? 'start' : 'middle');
     const tx = anchor === 'end' ? ex - 5 : (anchor === 'start' ? ex + 5 : ex);
+    const evY = top - 7;
+    avoidBoxes.push(makeTextBox(tx, evY, evText, { anchor, fontSize: tickFontPx, height: 12 }));
     return `<line x1="${coord(ex)}" y1="${coord(top)}" x2="${coord(ex)}" y2="${coord(height - bottom)}" class="benchmark is-event"/>`
-      + `<text x="${coord(tx)}" y="${coord(top - 8)}" text-anchor="${anchor}" class="benchmark-label is-event">${esc(evText)}</text>`;
+      + `<text x="${coord(tx)}" y="${coord(evY)}" text-anchor="${anchor}" class="benchmark-label is-event">${esc(evText)}</text>`;
   }).join('');
 
   let bandSvg = '';
@@ -1485,6 +1953,15 @@ function renderLineChart(chart, resolveDatum, plainText) {
     const upper = data.map((_, i) => `${coord(x(i))},${coord(y(bandPoints[i].high))}`);
     const lower = data.map((_, i) => `${coord(x(i))},${coord(y(bandPoints[i].low))}`).reverse();
     bandSvg = `<polygon points="${[...upper, ...lower].join(' ')}" class="confidence-band"/>`;
+  }
+
+  let areaSvg = '';
+  if (chart.area === true && data.length >= 2) {
+    const baseVal = chart.zero_baseline === false ? scale.min : clampZero(scale);
+    const baseY = y(baseVal);
+    const topPts = data.map((d, i) => `${coord(x(i))},${coord(y(d.r.value))}`);
+    const polyArea = [...topPts, `${coord(x(data.length - 1))},${coord(baseY)}`, `${coord(x(0))},${coord(baseY)}`].join(' ');
+    areaSvg = `<polygon points="${polyArea}" class="area-fill"/>`;
   }
 
   const polyPts = data.map((d, i) => `${coord(x(i))},${coord(y(d.r.value))}`).join(' ');
@@ -1498,20 +1975,31 @@ function renderLineChart(chart, resolveDatum, plainText) {
       const py = y(d.r.value);
       const isLast = i === data.length - 1;
       const isFirst = i === 0;
-      const anchor = isLast ? 'start' : (isFirst ? 'start' : 'middle');
-      const lx = isLast ? px + 8 : px;
-      const ly = isLast ? py + 4 : Math.max(top + 14, py - 13);
+      const onEventLine = eventIdxSet.has(i) && !isLast;
+      let anchor = isLast ? 'start' : (isFirst ? 'start' : 'middle');
+      let lx = isLast ? px + 7 : px;
+      let ly = isLast ? py + 3.5 : Math.max(top + 12, py - 10);
+      if (onEventLine) {
+        const lblW = estimateTextWidth(d.r.formatted, valFontPx);
+        const fitsRight = px + 7 + lblW <= width - right - 4;
+        anchor = fitsRight ? 'start' : 'end';
+        lx = fitsRight ? px + 7 : px - 7;
+        ly = Math.max(top + 12, py - 9);
+      }
       labelCandidates.push({ i, d, hi, px, py, lx, ly, anchor, isLast });
     }
   });
   for (let a = 1; a < labelCandidates.length; a += 1) {
     const prev = labelCandidates[a - 1];
     const curr = labelCandidates[a];
-    if (!curr.isLast && Math.abs(curr.lx - prev.lx) < 58 && Math.abs(curr.ly - prev.ly) < 16) {
-      curr.ly = curr.py + 20 <= height - bottom - 6 ? curr.py + 20 : Math.max(top + 14, prev.ly - 17);
+    if (!curr.isLast && Math.abs(curr.lx - prev.lx) < 52 && Math.abs(curr.ly - prev.ly) < 14) {
+      curr.ly = curr.py + 18 <= height - bottom - 6 ? curr.py + 18 : Math.max(top + 12, prev.ly - 15);
     }
   }
   const labelByIdx = new Map(labelCandidates.map((c) => [c.i, c]));
+  for (const lc of labelCandidates) {
+    avoidBoxes.push(makeTextBox(lc.lx, lc.ly, lc.d.r.formatted, { anchor: lc.anchor, fontSize: valFontPx, height: 13 }));
+  }
 
   const dotsSvg = data.map((d, i) => {
     const hi = d.highlight === true || chart.highlight === d.label;
@@ -1520,7 +2008,7 @@ function renderLineChart(chart, resolveDatum, plainText) {
     const showDot = hi || i === 0 || i === data.length - 1 || data.length <= 12;
     const lc = labelByIdx.get(i);
     const dotPart = showDot
-      ? `<circle cx="${coord(px)}" cy="${coord(py)}" r="${hi ? 5 : 3.2}" class="line-dot${hi ? ' is-highlight' : ''}"${metricAttrs(d.r)}><title>${esc(d.label)}: ${esc(d.r.formatted)}</title></circle>`
+      ? `<circle cx="${coord(px)}" cy="${coord(py)}" r="${hi ? 4.2 : 2.8}" class="line-dot${hi ? ' is-highlight' : ''}"${metricAttrs(d.r)}><title>${esc(d.label)}: ${esc(d.r.formatted)}</title></circle>`
       : '';
     const txtPart = lc
       ? `<text x="${coord(lc.lx)}" y="${coord(lc.ly)}" text-anchor="${lc.anchor}" class="chart-value${hi ? ' is-accent' : ''}">${esc(d.r.formatted)}</text>`
@@ -1528,19 +2016,42 @@ function renderLineChart(chart, resolveDatum, plainText) {
     return dotPart + txtPart;
   }).join('');
 
-  const maxXLabelW = Math.max(24, ...data.map((d) => estimateTextWidth(d.label, 12)));
-  const maxVisibleX = Math.max(2, Math.floor(plotW / (maxXLabelW + 14)));
+  // Render open-whitespace editorial callouts with vertical pointer hairlines strictly above numeric point labels
+  const calloutParts = [];
+  for (const c of callouts) {
+    const idx = labelToIdx.get(String(c.target ?? ''));
+    const targetIdx = idx ?? data.findIndex((d) => d.highlight === true || chart.highlight === d.label);
+    const resolvedIdx = targetIdx >= 0 ? targetIdx : data.length - 1;
+    const px = x(resolvedIdx);
+    const py = y(data[resolvedIdx].r.value);
+    const lc = labelByIdx.get(resolvedIdx);
+    const tipY = (lc && lc.ly < py) ? lc.ly - 13 : py - 8;
+    const placed = renderVerticalEditorialCallout({
+      targetX: px,
+      tipY,
+      text: c.text,
+      subtext: c.subtext ?? null,
+      accent: true,
+      bounds: { left: left + 4, right: width - right, top: (chart.y_label ? yTitleY + 4 : 8), bottom: height - bottom - 4 },
+      avoidBoxes,
+    });
+    avoidBoxes.push(placed.box);
+    calloutParts.push(placed.svg);
+  }
+
+  const maxXLabelW = Math.max(20, ...data.map((d) => estimateTextWidth(d.label, tickFontPx)));
+  const maxVisibleX = Math.max(2, Math.floor(plotW / (maxXLabelW + 12)));
   const stepX = Math.max(1, Math.ceil(data.length / maxVisibleX));
   const xLabelsSvg = data.map((d, i) => {
     const isLast = i === data.length - 1;
     const show = i === 0 || isLast || (i % stepX === 0 && (data.length - 1 - i) >= Math.ceil(stepX * 0.55));
     if (!show) return '';
-    return `<text x="${coord(x(i))}" y="${coord(height - 20)}" text-anchor="middle" class="axis-label">${esc(d.label)}</text>`;
+    return `<text x="${coord(x(i))}" y="${coord(height - 14)}" text-anchor="middle" class="axis-label">${esc(d.label)}</text>`;
   }).join('');
 
   const xAxisLine = `<line x1="${coord(left)}" y1="${coord(height - bottom)}" x2="${coord(width - right)}" y2="${coord(height - bottom)}" class="axis"/>`;
 
-  return wrapChartSvg(width, height, chart, plainText, `${shadedSvg}${gridSvg}${yTitleSvg}${benchSvg}${eventsSvg}${bandSvg}${xAxisLine}<polyline points="${polyPts}" class="line"/>${dotsSvg}${xLabelsSvg}`);
+  return wrapChartSvg(width, height, chart, plainText, `${shadedSvg}${gridSvg}${yTitleSvg}${benchSvg}${eventsSvg}${bandSvg}${areaSvg}${xAxisLine}<polyline points="${polyPts}" class="line"/>${dotsSvg}${calloutParts.join('')}${xLabelsSvg}`);
 }
 
 function renderScatterChart(chart, _resolveDatum, plainText) {
@@ -1553,8 +2064,10 @@ function renderScatterChart(chart, _resolveDatum, plainText) {
   }));
   if (!data.length) throw new Error(`Chart ${chart.title} contains empty scatter data.`);
 
-  const width = 820;
-  const height = 388;
+  const callouts = normalizeChartCallouts(chart);
+  const hasCallout = callouts.length > 0;
+  const width = CHART_SVG_WIDTH;
+  const height = hasCallout ? 336 : 322;
   const xs = data.map((d) => d.x.value);
   const ys = data.map((d) => d.y.value);
   const plane = setupCartesianXYPlane(chart, xs, ys, {
@@ -1564,14 +2077,18 @@ function renderScatterChart(chart, _resolveDatum, plainText) {
     yBench: Number.isFinite(chart.y_benchmark) ? chart.y_benchmark : null,
     width,
     height,
-    padRatio: 0.12,
-    top: chart.y_label ? 42 : 28,
-    right: 42,
-    minLeft: 68,
+    padRatio: hasCallout ? 0.16 : 0.12,
+    top: (chart.y_label ? 36 : 24) + (hasCallout ? 16 : 0),
+    right: 28,
+    minLeft: 56,
+    yTitleY: hasCallout ? 14 : null,
+    tickFontSize: CHART_CRAFT_TOKENS.typographyPx.axisTick,
+    compact: true,
   });
   const { xScale, yScale, left, right, top, bottom, x, y, yGrid, xTicksSvg, benchSvg, yTitle, xTitle, xAxis } = plane;
 
   let trendSvg = '';
+  const avoidLines = [];
   if (chart.trendline) {
     const fit = olsTrend(xs, ys);
     if (fit) {
@@ -1579,16 +2096,39 @@ function renderScatterChart(chart, _resolveDatum, plainText) {
       const tx2 = Math.min(xScale.max, Math.max(...xs));
       const ty1 = Math.max(yScale.min, Math.min(yScale.max, fit.intercept + fit.slope * tx1));
       const ty2 = Math.max(yScale.min, Math.min(yScale.max, fit.intercept + fit.slope * tx2));
-      trendSvg = `<line x1="${coord(x(tx1))}" y1="${coord(y(ty1))}" x2="${coord(x(tx2))}" y2="${coord(y(ty2))}" class="trendline"/>`;
+      const sx1 = x(tx1);
+      const sy1 = y(ty1);
+      const sx2 = x(tx2);
+      const sy2 = y(ty2);
+      avoidLines.push({ x1: sx1, y1: sy1, x2: sx2, y2: sy2 });
+      trendSvg = `<line x1="${coord(sx1)}" y1="${coord(sy1)}" x2="${coord(sx2)}" y2="${coord(sy2)}" class="trendline"/>`;
     }
+  }
+  if (Number.isFinite(chart.x_benchmark)) {
+    const bx = x(chart.x_benchmark);
+    avoidLines.push({ x1: bx, y1: top, x2: bx, y2: height - bottom });
+  }
+  if (Number.isFinite(chart.y_benchmark)) {
+    const by = y(chart.y_benchmark);
+    avoidLines.push({ x1: left, y1: by, x2: width - right, y2: by });
   }
 
   const obstacles = data.map((d) => {
     const cx = x(d.x.value);
     const cy = y(d.y.value);
-    const rad = (d.highlight === true || chart.highlight === d.label) ? 7 : 5;
+    const rad = (d.highlight === true || chart.highlight === d.label) ? 5.6 : 4.4;
     return { x1: cx - rad, y1: cy - rad, x2: cx + rad, y2: cy + rad };
   });
+  if (Number.isFinite(chart.x_benchmark) && chart.x_benchmark_label) {
+    const bx = x(chart.x_benchmark);
+    const bw = estimateTextWidth(chart.x_benchmark_label, CHART_CRAFT_TOKENS.typographyPx.axisTick);
+    obstacles.push({ x1: bx - bw - 8, y1: top, x2: bx + bw + 8, y2: top + 16 });
+  }
+  if (Number.isFinite(chart.y_benchmark) && chart.y_benchmark_label) {
+    const by = y(chart.y_benchmark);
+    const bw = estimateTextWidth(chart.y_benchmark_label, CHART_CRAFT_TOKENS.typographyPx.axisTick);
+    obstacles.push({ x1: width - right - bw - 8, y1: by - 16, x2: width - right, y2: by + 16 });
+  }
 
   const labelTargets = [];
   data.forEach((d, i) => {
@@ -1597,7 +2137,7 @@ function renderScatterChart(chart, _resolveDatum, plainText) {
       labelTargets.push({
         cx: x(d.x.value),
         cy: y(d.y.value),
-        r: hi ? 7 : 5,
+        r: hi ? 5.6 : 4.4,
         text: d.label,
         hi,
         priority: hi ? 10 : 1,
@@ -1610,50 +2150,104 @@ function renderScatterChart(chart, _resolveDatum, plainText) {
     right: width - right - 4,
     top: top + 4,
     bottom: height - bottom - 4,
-  });
+  }, { fontSize: CHART_CRAFT_TOKENS.typographyPx.valueLabel, avoidLines });
 
   const dotsSvg = data.map((d) => {
     const hi = d.highlight === true || chart.highlight === d.label;
-    return `<circle cx="${coord(x(d.x.value))}" cy="${coord(y(d.y.value))}" r="${hi ? 6.5 : 5}" class="dot${hi ? ' is-highlight' : ''}"${hi ? '' : ' fill-opacity="0.72"'}><title>${esc(d.label)}: ${esc(d.x.formatted)}, ${esc(d.y.formatted)}</title></circle>`;
+    return `<circle cx="${coord(x(d.x.value))}" cy="${coord(y(d.y.value))}" r="${hi ? 5.2 : 4.2}" class="dot${hi ? ' is-highlight' : ''}"${hi ? '' : ' fill-opacity="0.74"'}><title>${esc(d.label)}: ${esc(d.x.formatted)}, ${esc(d.y.formatted)}</title></circle>`;
   }).join('');
 
+  const avoidBoxes = [...obstacles, ...placedLabels.map((p) => p.box)];
   const labelsSvg = placedLabels.map((p) => {
-    const leader = p.needsLeader
-      ? `<line x1="${coord(p.cx)}" y1="${coord(p.cy)}" x2="${coord(p.lx)}" y2="${coord(p.ly - 4)}" class="leader-line"/>`
-      : '';
+    let leader = '';
+    if (p.needsLeader) {
+      const edgeX = Math.max(p.box.x1, Math.min(p.box.x2, p.cx));
+      const edgeY = Math.max(p.box.y1, Math.min(p.box.y2, p.cy));
+      const dx = edgeX - p.cx;
+      const dy = edgeY - p.cy;
+      const len = Math.hypot(dx, dy) || 1;
+      const startX = p.cx + (dx / len) * (p.r + 2);
+      const startY = p.cy + (dy / len) * (p.r + 2);
+      leader = `<line x1="${coord(startX)}" y1="${coord(startY)}" x2="${coord(edgeX)}" y2="${coord(edgeY)}" class="leader-line"/>`;
+    }
     return `${leader}<text x="${coord(p.lx)}" y="${coord(p.ly)}" text-anchor="${p.anchor}" class="${p.hi ? 'chart-value is-accent' : 'chart-label chart-label-overlay'}">${esc(p.text)}</text>`;
   }).join('');
 
-  return wrapChartSvg(width, height, chart, plainText, `${yGrid}${xAxis}${xTicksSvg}${benchSvg}${trendSvg}${dotsSvg}${labelsSvg}${yTitle}${xTitle}`);
+  const calloutParts = [];
+  for (const c of callouts) {
+    const targetPt = data.find((d) => d.label === c.target)
+      ?? data.find((d) => d.highlight === true || chart.highlight === d.label)
+      ?? data[0];
+    if (!targetPt) continue;
+    const tcx = x(targetPt.x.value);
+    const tcy = y(targetPt.y.value);
+    const ptLabel = placedLabels.find((p) => p.text === targetPt.label);
+    const tipY = ptLabel && ptLabel.box.y1 < tcy ? ptLabel.box.y1 - 4 : tcy - 8;
+    const placed = renderVerticalEditorialCallout({
+      targetX: tcx,
+      tipY,
+      text: c.text,
+      subtext: c.subtext ?? null,
+      accent: true,
+      bounds: { left: left + 4, right: width - right, top: chart.y_label ? 20 : 8, bottom: height - bottom - 4 },
+      avoidBoxes,
+    });
+    avoidBoxes.push(placed.box);
+    calloutParts.push(placed.svg);
+  }
+
+  return wrapChartSvg(width, height, chart, plainText, `${yGrid}${xAxis}${xTicksSvg}${benchSvg}${trendSvg}${dotsSvg}${labelsSvg}${calloutParts.join('')}${yTitle}${xTitle}`);
 }
 
 function renderDumbbellChart(chart, resolveDatum, plainText) {
-  const data = chart.data.map((d) => ({ ...d, start: resolveDatum(d, 'start'), end: resolveDatum(d, 'end') }));
-  if (!data.length || data.some((d) => !Number.isFinite(d.start.value) || !Number.isFinite(d.end.value))) {
+  const xFmt = formatAxisFmt(chart);
+  const rawData = chart.data.map((d) => ({ ...d, start: resolveDatum(d, 'start'), end: resolveDatum(d, 'end') }));
+  if (!rawData.length || rawData.some((d) => !Number.isFinite(d.start.value) || !Number.isFinite(d.end.value))) {
     throw new Error(`Chart ${chart.title} contains non-numeric or empty dumbbell data.`);
   }
-  const width = 820;
-  const xFmt = formatAxisFmt(chart);
-  const { left, wrapped, hasWrapped } = computeLeftMargin(data.map((d) => d.label));
+  const vals = rawData.flatMap((d) => [d.start.value, d.end.value]);
+  const minDigits = inferAlignedMinDigits(vals, xFmt);
+  const data = rawData.map((d) => {
+    const itemFmt = {
+      format: d.format ?? xFmt.format,
+      input_scale: d.input_scale ?? xFmt.input_scale,
+      unit: d.unit ?? xFmt.unit,
+      digits: d.digits ?? xFmt.digits,
+    };
+    const startFmt = d.start.metricId ? d.start.formatted : formatChartNumber(d.start.value, itemFmt, { minDigits }).formatted;
+    const endFmt = d.end.metricId ? d.end.formatted : formatChartNumber(d.end.value, itemFmt, { minDigits }).formatted;
+    const deltaFmt = formatChartNumber(d.end.value - d.start.value, itemFmt, { signed: true, minDigits }).formatted;
+    return {
+      ...d,
+      start: { ...d.start, formatted: startFmt },
+      end: { ...d.end, formatted: endFmt },
+      deltaFmt,
+    };
+  });
 
-  const deltas = data.map((d) => formatChartNumber(d.end.value - d.start.value, d, { signed: true }).formatted);
-  const rightTexts = data.map((d, i) => `${d.end.formatted} (${deltas[i]})`);
-  const maxRightW = Math.max(88, ...rightTexts.map((t) => estimateTextWidth(t, 12)));
-  const right = Math.max(108, Math.min(186, Math.ceil(maxRightW + 24)));
+  const width = CHART_SVG_WIDTH;
+  const catFontPx = CHART_CRAFT_TOKENS.typographyPx.categoryLabel;
+  const valFontPx = CHART_CRAFT_TOKENS.typographyPx.valueLabel;
+  const { left, wrapped, hasWrapped } = computeLeftMargin(data.map((d) => d.label), 152, 72, 174, catFontPx);
 
+  const rightTexts = data.map((d) => `${d.end.formatted} (${d.deltaFmt})`);
+  const maxRightW = Math.max(76, ...rightTexts.map((t) => estimateTextWidth(t, valFontPx)));
+  const right = Math.max(94, Math.min(164, Math.ceil(maxRightW + 20)));
+
+  const hasNegDelta = data.some((d) => d.end.value < d.start.value);
   const startLabel = chart.start_label ?? '起点';
   const endLabel = chart.end_label ?? '终点';
   const legend = renderWrappingLegend([
     { label: startLabel, cls: 'dot start', kind: 'circle' },
-    { label: endLabel, cls: 'dot is-highlight', kind: 'circle' },
-  ], { xStart: left, xEnd: width - 20, yStart: 18, swatch: 'circle' });
+    { label: endLabel, cls: hasNegDelta ? 'dot is-strong' : 'dot is-highlight', kind: 'circle' },
+  ], { xStart: left, xEnd: width - 16, yStart: 14, swatch: 'circle', compact: true });
 
-  const top = legend.bottomY + 6;
-  const bottom = 36;
-  const { rowH } = adaptiveRowMetrics(data.length, hasWrapped);
-  const height = Math.max(196, top + data.length * rowH + bottom);
+  const top = legend.bottomY + 4;
+  const bottom = 28;
+  const { rowH: baseRowH } = adaptiveRowMetrics(data.length, hasWrapped, { compact: true });
+  const rowH = Math.max(baseRowH, hasWrapped ? 34 : 28);
+  const height = Math.max(152, top + data.length * rowH + bottom);
 
-  const vals = data.flatMap((d) => [d.start.value, d.end.value]);
   const scale = computeAxisScale(vals, {
     zeroBaseline: chart.zero_baseline,
     minOverride: chart.x_min ?? null,
@@ -1661,13 +2255,13 @@ function renderDumbbellChart(chart, resolveDatum, plainText) {
     padRatio: 0.1,
     label: `${chart.title}:x`,
   });
-  const plotW = width - left - right;
+  const plotW = Math.max(160, width - left - right);
   const x = (v) => left + (plotW * (v - scale.min)) / (scale.max - scale.min || 1);
 
   const gridSvg = renderVerticalGrid(
     scale.ticks,
     scale.ticks.map((v) => formatTickValue(v, xFmt)),
-    { top, bottom, height, x },
+    { top, bottom, height, x, labelBottomOffset: 8 },
   );
 
   const rows = data.map((d, i) => {
@@ -1677,13 +2271,15 @@ function renderDumbbellChart(chart, resolveDatum, plainText) {
     const diff = d.end.value - d.start.value;
     const lineCls = diff > 0 ? 'dumbbell-line is-positive' : (diff < 0 ? 'dumbbell-line is-negative' : 'dumbbell-line');
     const hi = d.highlight === true || chart.highlight === d.label;
-    const textX = Math.max(x1, x2) + 12;
-    const deltaCls = diff < 0 ? 'chart-value is-negative' : (hi ? 'chart-value is-accent' : 'chart-value');
-    return renderMultilineText(wrapped[i], left - 12, yMid)
+    const endDotCls = diff < 0 ? 'dot is-negative' : (hi && !hasNegDelta ? 'dot is-highlight' : 'dot is-strong');
+    const textX = Math.max(x1, x2) + 9;
+    const deltaCls = diff < 0 ? 'chart-value is-negative' : (hi ? (hasNegDelta ? 'chart-value is-strong' : 'chart-value is-accent') : 'chart-value');
+    const focusAttr = (hi || diff < 0) ? ' data-focus="true"' : '';
+    return renderMultilineText(wrapped[i], left - 10, yMid, { cls: 'chart-label', extraAttrs: focusAttr, lineHeight: 13, baselineOffset: 3.5 })
       + `<line x1="${coord(x1)}" y1="${coord(yMid)}" x2="${coord(x2)}" y2="${coord(yMid)}" class="${lineCls}"/>`
-      + `<circle cx="${coord(x1)}" cy="${coord(yMid)}" r="5" class="dot start"${metricAttrs(d.start)}><title>${esc(d.label)} ${esc(startLabel)}: ${esc(d.start.formatted)}</title></circle>`
-      + `<circle cx="${coord(x2)}" cy="${coord(yMid)}" r="${hi ? 6.5 : 5.5}" class="dot is-highlight"${metricAttrs(d.end)}><title>${esc(d.label)} ${esc(endLabel)}: ${esc(d.end.formatted)}</title></circle>`
-      + `<text x="${coord(textX)}" y="${coord(yMid + 4.5)}" text-anchor="start" class="${deltaCls}">${esc(rightTexts[i])}</text>`;
+      + `<circle cx="${coord(x1)}" cy="${coord(yMid)}" r="4.2" class="dot start"${metricAttrs(d.start)}><title>${esc(d.label)} ${esc(startLabel)}: ${esc(d.start.formatted)}</title></circle>`
+      + `<circle cx="${coord(x2)}" cy="${coord(yMid)}" r="${hi ? 5.2 : 4.5}" class="${endDotCls}"${metricAttrs(d.end)}><title>${esc(d.label)} ${esc(endLabel)}: ${esc(d.end.formatted)}</title></circle>`
+      + `<text x="${coord(textX)}" y="${coord(yMid + 3.5)}" text-anchor="start" class="${deltaCls}">${esc(rightTexts[i])}</text>`;
   }).join('');
 
   const baseAxis = `<line x1="${coord(left)}" y1="${coord(height - bottom)}" x2="${coord(width - right)}" y2="${coord(height - bottom)}" class="axis"/>`;
@@ -1691,30 +2287,51 @@ function renderDumbbellChart(chart, resolveDatum, plainText) {
 }
 
 function renderSlopeChart(chart, resolveDatum, plainText) {
-  const data = chart.data.map((d) => ({ ...d, start: resolveDatum(d, 'start'), end: resolveDatum(d, 'end') }));
-  if (!data.length || data.some((d) => !Number.isFinite(d.start.value) || !Number.isFinite(d.end.value))) {
+  const fmt = formatAxisFmt(chart);
+  const rawData = chart.data.map((d) => ({ ...d, start: resolveDatum(d, 'start'), end: resolveDatum(d, 'end') }));
+  if (!rawData.length || rawData.some((d) => !Number.isFinite(d.start.value) || !Number.isFinite(d.end.value))) {
     throw new Error(`Chart ${chart.title} contains non-numeric or empty slope data.`);
   }
-  const width = 820;
+  const vals = rawData.flatMap((d) => [d.start.value, d.end.value]);
+  const minDigits = inferAlignedMinDigits(vals, fmt);
+  const data = rawData.map((d) => {
+    const itemFmt = {
+      format: d.format ?? fmt.format,
+      input_scale: d.input_scale ?? fmt.input_scale,
+      unit: d.unit ?? fmt.unit,
+      digits: d.digits ?? fmt.digits,
+    };
+    const startFmt = d.start.metricId ? d.start.formatted : formatChartNumber(d.start.value, itemFmt, { minDigits }).formatted;
+    const endFmt = d.end.metricId ? d.end.formatted : formatChartNumber(d.end.value, itemFmt, { minDigits }).formatted;
+    const deltaFmt = formatChartNumber(d.end.value - d.start.value, itemFmt, { signed: true, minDigits }).formatted;
+    return {
+      ...d,
+      start: { ...d.start, formatted: startFmt },
+      end: { ...d.end, formatted: endFmt },
+      deltaFmt,
+    };
+  });
+
+  const width = CHART_SVG_WIDTH;
+  const catFontPx = CHART_CRAFT_TOKENS.typographyPx.categoryLabel;
+  const valFontPx = CHART_CRAFT_TOKENS.typographyPx.valueLabel;
   const startLabel = chart.start_label ?? '起点';
   const endLabel = chart.end_label ?? '终点';
 
-  const leftTexts = data.map((d) => `${truncateText(d.label, 175, 12)}  ${d.start.formatted}`);
-  const rightTexts = data.map((d) => {
-    const delta = formatChartNumber(d.end.value - d.start.value, d, { signed: true }).formatted;
-    return `${d.end.formatted} (${delta})`;
-  });
-
-  const maxLeftW = Math.max(110, Math.min(255, Math.ceil(Math.max(...leftTexts.map((t) => estimateTextWidth(t, 12))) + 24)));
-  const maxRightW = Math.max(110, Math.min(210, Math.ceil(Math.max(...rightTexts.map((t) => estimateTextWidth(t, 12))) + 24)));
+  const rightTexts = data.map((d) => `${d.end.formatted} (${d.deltaFmt})`);
+  const maxRightW = Math.max(88, Math.min(182, Math.ceil(Math.max(...rightTexts.map((t) => estimateTextWidth(t, valFontPx))) + 20)));
+  const maxLeftColBudget = Math.max(120, Math.min(220, width - maxRightW - 180));
+  const maxStartValW = Math.max(36, ...data.map((d) => estimateTextWidth(d.start.formatted, valFontPx)));
+  const maxLabelPx = Math.max(76, maxLeftColBudget - maxStartValW - 28);
+  const leftTexts = data.map((d) => `${truncateText(d.label, maxLabelPx, catFontPx)}  ${d.start.formatted}`);
+  const maxLeftW = Math.max(100, Math.min(maxLeftColBudget, Math.ceil(Math.max(...leftTexts.map((t) => estimateTextWidth(t, catFontPx))) + 20)));
   const leftColX = maxLeftW;
-  const rightColX = Math.max(leftColX + 240, width - maxRightW);
+  const rightColX = Math.max(leftColX + 160, width - maxRightW);
 
-  const top = 46;
-  const bottom = 28;
-  const height = Math.max(260, Math.min(460, top + Math.max(data.length, 4) * 44 + bottom));
+  const top = 38;
+  const bottom = 22;
+  const height = Math.max(210, Math.min(380, top + Math.max(data.length, 4) * 34 + bottom));
 
-  const vals = data.flatMap((d) => [d.start.value, d.end.value]);
   const scale = computeAxisScale(vals, {
     zeroBaseline: chart.zero_baseline ?? false,
     minOverride: chart.y_min ?? null,
@@ -1728,17 +2345,17 @@ function renderSlopeChart(chart, resolveDatum, plainText) {
   // Deterministic Y-nudging on BOTH left and right columns so close items NEVER overlap!
   const leftNudged = nudgeVerticalPositions(
     data.map((d, i) => ({ i, desiredY: y(d.start.value) })),
-    { minGap: 20, topBound: top + 4, bottomBound: height - bottom - 4 },
+    { minGap: 17, topBound: top + 4, bottomBound: height - bottom - 4 },
   );
   const rightNudged = nudgeVerticalPositions(
     data.map((d, i) => ({ i, desiredY: y(d.end.value) })),
-    { minGap: 20, topBound: top + 4, bottomBound: height - bottom - 4 },
+    { minGap: 17, topBound: top + 4, bottomBound: height - bottom - 4 },
   );
 
-  const colGuides = `<line x1="${coord(leftColX)}" y1="${coord(top - 6)}" x2="${coord(leftColX)}" y2="${coord(height - bottom + 6)}" class="axis"/>`
-    + `<line x1="${coord(rightColX)}" y1="${coord(top - 6)}" x2="${coord(rightColX)}" y2="${coord(height - bottom + 6)}" class="axis"/>`
-    + `<text x="${coord(leftColX)}" y="${coord(22)}" text-anchor="middle" class="axis-title">${esc(startLabel)}</text>`
-    + `<text x="${coord(rightColX)}" y="${coord(22)}" text-anchor="middle" class="axis-title">${esc(endLabel)}</text>`;
+  const colGuides = `<line x1="${coord(leftColX)}" y1="${coord(top - 4)}" x2="${coord(leftColX)}" y2="${coord(height - bottom + 4)}" class="axis"/>`
+    + `<line x1="${coord(rightColX)}" y1="${coord(top - 4)}" x2="${coord(rightColX)}" y2="${coord(height - bottom + 4)}" class="axis"/>`
+    + `<text x="${coord(leftColX)}" y="18" text-anchor="middle" class="axis-title">${esc(startLabel)}</text>`
+    + `<text x="${coord(rightColX)}" y="18" text-anchor="middle" class="axis-title">${esc(endLabel)}</text>`;
 
   // Draw non-highlighted lines first, highlighted lines on top
   const order = data.map((_, i) => i).sort((a, b) => {
@@ -1757,56 +2374,205 @@ function renderSlopeChart(chart, resolveDatum, plainText) {
     const dotCls = hi ? (isNeg ? 'dot is-negative' : 'dot is-strong') : 'dot';
     const ly = leftNudged[i].y;
     const ry = rightNudged[i].y;
-    const leftLeader = Math.abs(ly - y1) > 5
-      ? `<line x1="${coord(leftColX - 4)}" y1="${coord(y1)}" x2="${coord(leftColX - 11)}" y2="${coord(ly)}" class="leader-line"/>`
+    const leftLeader = Math.abs(ly - y1) > 4
+      ? `<line x1="${coord(leftColX - 4)}" y1="${coord(y1)}" x2="${coord(leftColX - 10)}" y2="${coord(ly)}" class="leader-line"/>`
       : '';
-    const rightLeader = Math.abs(ry - y2) > 5
-      ? `<line x1="${coord(rightColX + 4)}" y1="${coord(y2)}" x2="${coord(rightColX + 11)}" y2="${coord(ry)}" class="leader-line"/>`
+    const rightLeader = Math.abs(ry - y2) > 4
+      ? `<line x1="${coord(rightColX + 4)}" y1="${coord(y2)}" x2="${coord(rightColX + 10)}" y2="${coord(ry)}" class="leader-line"/>`
       : '';
     const txtCls = hi ? (isNeg ? 'chart-value is-negative' : 'chart-value is-strong') : 'chart-label';
     return `<line x1="${coord(leftColX)}" y1="${coord(y1)}" x2="${coord(rightColX)}" y2="${coord(y2)}" class="${strokeCls}"/>`
-      + `<circle cx="${coord(leftColX)}" cy="${coord(y1)}" r="${hi ? 4.5 : 3.5}" class="${dotCls}"${metricAttrs(d.start)}/>`
-      + `<circle cx="${coord(rightColX)}" cy="${coord(y2)}" r="${hi ? 4.5 : 3.5}" class="${dotCls}"${metricAttrs(d.end)}/>`
+      + `<circle cx="${coord(leftColX)}" cy="${coord(y1)}" r="${hi ? 4 : 3}" class="${dotCls}"${metricAttrs(d.start)}/>`
+      + `<circle cx="${coord(rightColX)}" cy="${coord(y2)}" r="${hi ? 4 : 3}" class="${dotCls}"${metricAttrs(d.end)}/>`
       + leftLeader
-      + `<text x="${coord(leftColX - 13)}" y="${coord(ly + 4)}" text-anchor="end" class="${txtCls}">${esc(leftTexts[i])}</text>`
+      + `<text x="${coord(leftColX - 12)}" y="${coord(ly + 3.5)}" text-anchor="end" class="${txtCls}">${esc(leftTexts[i])}</text>`
       + rightLeader
-      + `<text x="${coord(rightColX + 13)}" y="${coord(ry + 4)}" text-anchor="start" class="${txtCls}">${esc(rightTexts[i])}</text>`;
+      + `<text x="${coord(rightColX + 12)}" y="${coord(ry + 3.5)}" text-anchor="start" class="${txtCls}">${esc(rightTexts[i])}</text>`;
   }).join('');
 
   return wrapChartSvg(width, height, chart, plainText, `${colGuides}${marks}`);
 }
 
-function renderStackedChart(chart, resolveDatum, plainText, normalized = false) {
+const NEGATIVE_SEGMENT_RE = /(?:负向|负面|差评|不满意|投诉|风险|痛点|退货|流失|negative|churn|risk)/i;
+
+function renderNormalizedStackedBarChart(chart, resolveDatum, plainText) {
   const rows = chart.data.map((row) => ({ ...row, segments: (row.segments ?? []).map((s) => ({ ...s, r: resolveDatum(s) })) }));
   if (!rows.length || rows.some((row) => !row.segments.length || row.segments.some((s) => !Number.isFinite(s.r.value)))) {
     throw new Error(`Chart ${chart.title} contains invalid stacked data.`);
   }
   const hasNeg = rows.some((row) => row.segments.some((s) => s.r.value < 0));
-  if (normalized && hasNeg) {
+  if (hasNeg) {
     throw new Error(`Normalized stacked bar chart "${chart.title}" cannot render negative segment values; use stacked-bar or diverging-bar instead.`);
   }
 
-  const width = 820;
+  const width = CHART_SVG_WIDTH;
+  const catFontPx = CHART_CRAFT_TOKENS.typographyPx.categoryLabel;
+  const labelDisplays = rows.map((row) => (row.n != null ? `${row.label} (${row.n})` : row.label));
+  const { left, wrapped, hasWrapped } = computeLeftMargin(labelDisplays, 152, 76, 174, catFontPx);
+  const right = 14;
+  const posSums = rows.map((row) => row.segments.reduce((n, s) => n + Math.max(0, s.r.value), 0));
+
+  const segNames = [...new Set(rows.flatMap((row) => row.segments.map((s) => s.label)))];
+  const isAccentSegment = (name) => (
+    chart.highlight_series === name
+    || chart.highlight === name
+    || chart.negative_segment === name
+    || rows.some((row) => row.segments.some((s) => s.label === name && (s.tone === 'negative' || s.highlight === true)))
+    || NEGATIVE_SEGMENT_RE.test(name)
+  );
+  const accentName = segNames.find(isAccentSegment) ?? null;
+  const neutralNames = segNames.filter((n) => n !== accentName);
+  const neutralRamp = neutralNames.length <= 3
+    ? SWISS_PALETTE.stacked4Step.slice(0, 3) // ['#2D2D2A', '#9A9A92', '#DCDCD4']
+    : SWISS_PALETTE.stackedNeutral6Step;
+
+  const segStyleMap = new Map();
+  neutralNames.forEach((name, idx) => {
+    const fill = neutralRamp[Math.min(idx, neutralRamp.length - 1)];
+    const lightFill = neutralNames.length <= 3 ? idx >= 2 : idx >= 3;
+    segStyleMap.set(name, {
+      fill,
+      textColor: lightFill ? '#3A3A36' : SWISS_PALETTE.surface,
+      cls: `segment-${Math.min(segNames.indexOf(name), 6)}`,
+    });
+  });
+  if (accentName != null) {
+    segStyleMap.set(accentName, {
+      fill: SWISS_PALETTE.accent,
+      textColor: SWISS_PALETTE.surface,
+      cls: `segment-${Math.min(segNames.indexOf(accentName), 6)} segment-accent`,
+    });
+  }
+
+  const legendItems = segNames.map((label) => {
+    const st = segStyleMap.get(label);
+    return { label, cls: st.cls, fill: st.fill };
+  });
+  const legend = renderWrappingLegend(legendItems, { xStart: left, xEnd: width - right, yStart: 14, compact: true });
+
+  const top = legend.bottomY + 4;
+  const bottom = 24;
+  const { rowH, barH } = adaptiveRowMetrics(rows.length, hasWrapped, { compact: true });
+  const height = Math.max(136, top + rows.length * rowH + bottom);
+  const inner = Math.max(180, width - left - right);
+
+  const allPcts = rows.flatMap((row, i) => {
+    const total = posSums[i] || 1;
+    return row.segments.map((s) => (Math.max(0, s.r.value) / total) * 100);
+  });
+  const pctMinDigits = inferAlignedMinDigits(allPcts, { format: 'number', digits: 1 });
+
+  const normAxis = `<line x1="${coord(left)}" y1="${coord(height - bottom + 2)}" x2="${coord(left + inner)}" y2="${coord(height - bottom + 2)}" class="axis"/>`
+    + [0, 0.25, 0.5, 0.75, 1].map((p) => (
+      `<text x="${coord(left + inner * p)}" y="${coord(height - 7)}" text-anchor="${p === 0 ? 'start' : (p === 1 ? 'end' : 'middle')}" class="axis-label">${Math.round(p * 100)}%</text>`
+    )).join('');
+
+  const body = rows.map((row, i) => {
+    const total = posSums[i] || 1;
+    const yMid = top + i * rowH + rowH / 2;
+    const barY = yMid - barH / 2;
+    let cursor = left;
+    const segs = row.segments.map((s) => {
+      const st = segStyleMap.get(s.label);
+      const ratio = Math.max(0, s.r.value) / total;
+      const rawW = Math.max(0, inner * ratio);
+      const sx = cursor;
+      cursor += rawW;
+      const drawW = rawW > 1.5 ? rawW - 0.8 : rawW;
+      const textStr = `${formatNumber(ratio * 100, 1, undefined, pctMinDigits)}%`;
+      const fits = rawW >= estimateTextWidth(textStr, 10) + 8;
+      const labelSvg = fits
+        ? `<text x="${coord(sx + rawW / 2)}" y="${coord(yMid + 3.5)}" text-anchor="middle" style="font-size:10px;font-weight:500;fill:${st.textColor}">${esc(textStr)}</text>`
+        : '';
+      return `<rect x="${coord(sx)}" y="${coord(barY)}" width="${coord(drawW)}" height="${coord(barH)}" class="${st.cls}" style="fill:${st.fill}"${metricAttrs(s.r)}><title>${esc(row.label)} · ${esc(s.label)}: ${esc(textStr)}</title></rect>${labelSvg}`;
+    }).join('');
+    const labelSvg = (wrapped[i].length === 1 && row.n != null)
+      ? `<text x="${coord(left - 10)}" y="${coord(yMid + 3.5)}" text-anchor="end" class="chart-label" data-focus="true">${esc(row.label)}<tspan font-size="10" fill="${SWISS_PALETTE.inkMuted}"> (${esc(row.n)})</tspan></text>`
+      : renderMultilineText(wrapped[i], left - 10, yMid, { cls: 'chart-label', extraAttrs: ' data-focus="true"', lineHeight: 13, baselineOffset: 3.5 });
+    return labelSvg + segs;
+  }).join('');
+
+  return wrapChartSvg(width, height, chart, plainText, `${legend.svg}${body}${normAxis}`);
+}
+
+function renderStackedChart(chart, resolveDatum, plainText, normalized = false) {
+  if (normalized) {
+    return renderNormalizedStackedBarChart(chart, resolveDatum, plainText);
+  }
+  const rows = chart.data.map((row) => ({ ...row, segments: (row.segments ?? []).map((s) => ({ ...s, r: resolveDatum(s) })) }));
+  if (!rows.length || rows.some((row) => !row.segments.length || row.segments.some((s) => !Number.isFinite(s.r.value)))) {
+    throw new Error(`Chart ${chart.title} contains invalid stacked data.`);
+  }
+  const hasNeg = rows.some((row) => row.segments.some((s) => s.r.value < 0));
+
+  const width = CHART_SVG_WIDTH;
   const xFmt = formatAxisFmt(chart);
-  const { left, wrapped, hasWrapped } = computeLeftMargin(rows.map((row) => row.label));
+  const catFontPx = CHART_CRAFT_TOKENS.typographyPx.categoryLabel;
+  const valFontPx = CHART_CRAFT_TOKENS.typographyPx.valueLabel;
+  const labelDisplays = rows.map((row) => (row.n != null ? `${row.label} (${row.n})` : row.label));
+  const { left, wrapped, hasWrapped } = computeLeftMargin(labelDisplays, 152, 74, 174, catFontPx);
   const posSums = rows.map((row) => row.segments.reduce((n, s) => n + (s.r.value > 0 ? s.r.value : 0), 0));
   const negSums = rows.map((row) => row.segments.reduce((n, s) => n + (s.r.value < 0 ? s.r.value : 0), 0));
   const netTotals = rows.map((_, i) => posSums[i] + negSums[i]);
-  const formattedTotals = netTotals.map((t) => formatChartNumber(t, xFmt).formatted);
-  const right = normalized
-    ? 28
-    : Math.max(66, Math.ceil(Math.max(...formattedTotals.map((t) => estimateTextWidth(t, 12.5))) + 20));
+  const totalMinDigits = inferAlignedMinDigits(netTotals, xFmt);
+  const formattedTotals = netTotals.map((t) => formatChartNumber(t, xFmt, { minDigits: totalMinDigits }).formatted);
+  const right = Math.max(54, Math.ceil(Math.max(...formattedTotals.map((t) => estimateTextWidth(t, valFontPx))) + 16));
 
   const segNames = [...new Set(rows.flatMap((row) => row.segments.map((s) => s.label)))];
-  const legendItems = segNames.map((label, i) => ({ label, cls: `segment-${Math.min(i, 6)}` }));
-  const legend = renderWrappingLegend(legendItems, { xStart: left, xEnd: width - 16, yStart: 18 });
+  const segHasNegValue = (name) => rows.some((row) => row.segments.some((s) => s.label === name && s.r.value < 0));
+  const isAccentSegment = (name) => (
+    segHasNegValue(name)
+    || chart.highlight_series === name
+    || chart.highlight === name
+    || chart.negative_segment === name
+    || rows.some((row) => row.segments.some((s) => s.label === name && (s.tone === 'negative' || s.highlight === true)))
+    || NEGATIVE_SEGMENT_RE.test(name)
+  );
+  const negSegNames = hasNeg ? segNames.filter(segHasNegValue) : [];
+  const accentName = negSegNames[0] ?? segNames.find(isAccentSegment) ?? null;
+  const accentSet = new Set(hasNeg ? negSegNames : (accentName != null ? [accentName] : []));
+  const neutralNames = segNames.filter((n) => !accentSet.has(n));
+  const neutralRamp = neutralNames.length <= 3
+    ? SWISS_PALETTE.stacked4Step.slice(0, 3)
+    : SWISS_PALETTE.stackedNeutral6Step;
 
-  const top = legend.bottomY + 8;
-  const bottom = (normalized || hasNeg) ? 34 : 22;
-  const { rowH, barH } = adaptiveRowMetrics(rows.length, hasWrapped);
-  const barHeight = Math.max(22, barH);
-  const height = Math.max(190, top + rows.length * rowH + bottom);
+  const segStyleMap = new Map();
+  neutralNames.forEach((name, idx) => {
+    const fill = neutralRamp[Math.min(idx, neutralRamp.length - 1)];
+    const lightFill = neutralNames.length <= 3 ? idx >= 2 : idx >= 3;
+    segStyleMap.set(name, {
+      fill,
+      textColor: lightFill ? '#3A3A36' : SWISS_PALETTE.surface,
+      cls: `segment-${Math.min(segNames.indexOf(name), 6)}`,
+    });
+  });
+  let negIdx = 0;
+  for (const name of accentSet) {
+    const isPrimaryAccent = negIdx === 0;
+    const fill = isPrimaryAccent ? SWISS_PALETTE.accent : SWISS_PALETTE.accentLight;
+    segStyleMap.set(name, {
+      fill,
+      textColor: isPrimaryAccent ? SWISS_PALETTE.surface : SWISS_PALETTE.ink,
+      cls: `segment-${Math.min(segNames.indexOf(name), 6)} segment-accent`,
+    });
+    negIdx += 1;
+  }
+
+  const legendItems = segNames.map((label) => {
+    const st = segStyleMap.get(label);
+    return { label, cls: st.cls, fill: st.fill };
+  });
+  const legend = renderWrappingLegend(legendItems, { xStart: left, xEnd: width - 14, yStart: 14, compact: true });
+
+  const top = legend.bottomY + 4;
+  const bottom = hasNeg ? 26 : 16;
+  const { rowH, barH } = adaptiveRowMetrics(rows.length, hasWrapped, { compact: true });
+  const height = Math.max(136, top + rows.length * rowH + bottom);
   const inner = Math.max(180, width - left - right);
+
+  const renderRowLabel = (row, i, yMid) => ((wrapped[i].length === 1 && row.n != null)
+    ? `<text x="${coord(left - 10)}" y="${coord(yMid + 3.5)}" text-anchor="end" class="chart-label" data-focus="true">${esc(row.label)}<tspan font-size="10" fill="${SWISS_PALETTE.inkMuted}"> (${esc(row.n)})</tspan></text>`
+    : renderMultilineText(wrapped[i], left - 10, yMid, { cls: 'chart-label', extraAttrs: ' data-focus="true"', lineHeight: 13, baselineOffset: 3.5 }));
 
   if (hasNeg) {
     const scale = computeAxisScale([...posSums, ...negSums, 0], {
@@ -1821,17 +2587,17 @@ function renderStackedChart(chart, resolveDatum, plainText, normalized = false) 
     const gridSvg = renderVerticalGrid(
       scale.ticks,
       scale.ticks.map((v) => formatTickValue(v, xFmt)),
-      { top, bottom, height, x, zeroAxis: true },
+      { top, bottom, height, x, zeroAxis: true, labelBottomOffset: 8 },
     );
     const zeroAxis = `<line x1="${coord(zeroX)}" y1="${coord(top - 4)}" x2="${coord(zeroX)}" y2="${coord(height - bottom)}" class="axis"/>`;
 
     const body = rows.map((row, i) => {
       const yMid = top + i * rowH + rowH / 2;
-      const barY = yMid - barHeight / 2;
+      const barY = yMid - barH / 2;
       let posCursor = zeroX;
       let negCursor = zeroX;
       const segs = row.segments.map((s) => {
-        const segIdx = Math.min(segNames.indexOf(s.label), 6);
+        const st = segStyleMap.get(s.label);
         const v = s.r.value;
         const w = Math.abs(x(v) - zeroX);
         let sx;
@@ -1843,117 +2609,118 @@ function renderStackedChart(chart, resolveDatum, plainText, normalized = false) 
           posCursor += w;
         }
         const textStr = s.r.formatted;
-        const darkFill = segIdx <= 2;
-        const textColor = darkFill ? SWISS_PALETTE.surface : SWISS_PALETTE.ink;
-        const fits = w >= estimateTextWidth(textStr, 11.5) + 12;
+        const fits = w >= estimateTextWidth(textStr, 10) + 8;
         const labelSvg = fits
-          ? `<text x="${coord(sx + w / 2)}" y="${coord(yMid + 4)}" text-anchor="middle" style="font-size:11.5px;font-weight:700;fill:${textColor}">${esc(textStr)}</text>`
+          ? `<text x="${coord(sx + w / 2)}" y="${coord(yMid + 3.5)}" text-anchor="middle" style="font-size:10px;font-weight:500;fill:${st.textColor}">${esc(textStr)}</text>`
           : '';
-        return `<rect x="${coord(sx)}" y="${coord(barY)}" width="${coord(w)}" height="${coord(barHeight)}" class="segment-${segIdx}"${v < 0 ? ' data-negative="true"' : ''}${metricAttrs(s.r)}><title>${esc(row.label)} · ${esc(s.label)}: ${esc(textStr)}</title></rect>${labelSvg}`;
+        return `<rect x="${coord(sx)}" y="${coord(barY)}" width="${coord(w)}" height="${coord(barH)}" class="${st.cls}" style="fill:${st.fill}"${v < 0 ? ' data-negative="true"' : ''}${metricAttrs(s.r)}><title>${esc(row.label)} · ${esc(s.label)}: ${esc(textStr)}</title></rect>${labelSvg}`;
       }).join('');
       const totalCls = netTotals[i] < 0 ? 'chart-value is-negative' : 'chart-value';
-      const totalSvg = `<text x="${coord(Math.max(zeroX, posCursor) + 8)}" y="${coord(yMid + 4.5)}" text-anchor="start" class="${totalCls}">${esc(formattedTotals[i])}</text>`;
-      return renderMultilineText(wrapped[i], left - 12, yMid) + segs + totalSvg;
+      const totalSvg = `<text x="${coord(Math.max(zeroX, posCursor) + 6)}" y="${coord(yMid + 3.5)}" text-anchor="start" class="${totalCls}">${esc(formattedTotals[i])}</text>`;
+      return renderRowLabel(row, i, yMid) + segs + totalSvg;
     }).join('');
 
     return wrapChartSvg(width, height, chart, plainText, `${legend.svg}${gridSvg}${body}${zeroAxis}`);
   }
 
-  const max = normalized ? 1 : Math.max(...posSums, 1e-9);
-  const normAxis = normalized
-    ? `<line x1="${coord(left)}" y1="${coord(height - bottom)}" x2="${coord(left + inner)}" y2="${coord(height - bottom)}" class="axis"/>`
-      + [0, 0.5, 1].map((p) => (
-        `<text x="${coord(left + inner * p)}" y="${coord(height - 10)}" text-anchor="${p === 0 ? 'start' : (p === 1 ? 'end' : 'middle')}" class="axis-label">${p * 100}%</text>`
-      )).join('')
-    : `<line x1="${coord(left)}" y1="${coord(top - 4)}" x2="${coord(left)}" y2="${coord(height - bottom)}" class="axis"/>`;
+  const max = Math.max(...posSums, 1e-9);
+  const normAxis = `<line x1="${coord(left)}" y1="${coord(top - 4)}" x2="${coord(left)}" y2="${coord(height - bottom)}" class="axis"/>`;
 
-  const segIndexMap = new Map(segNames.map((name, idx) => [name, idx]));
   const body = rows.map((row, i) => {
-    const total = posSums[i] || 1;
     const yMid = top + i * rowH + rowH / 2;
-    const barY = yMid - barHeight / 2;
+    const barY = yMid - barH / 2;
     let cursor = left;
     const segs = row.segments.map((s) => {
-      const segIdx = Math.min(segIndexMap.get(s.label) ?? -1, 6);
-      const ratio = normalized ? Math.max(0, s.r.value) / total : Math.max(0, s.r.value) / max;
-      const w = Math.max(0, inner * ratio);
+      const st = segStyleMap.get(s.label);
+      const ratio = Math.max(0, s.r.value) / max;
+      const rawW = Math.max(0, inner * ratio);
       const sx = cursor;
-      cursor += w;
-      const textStr = normalized ? `${formatNumber(ratio * 100, 1)}%` : s.r.formatted;
-      const darkFill = segIdx <= 2;
-      const textColor = darkFill ? SWISS_PALETTE.surface : SWISS_PALETTE.ink;
-      const fits = w >= estimateTextWidth(textStr, 11.5) + 12;
+      cursor += rawW;
+      const drawW = rawW > 1.5 ? rawW - 0.8 : rawW;
+      const textStr = s.r.formatted;
+      const fits = rawW >= estimateTextWidth(textStr, 10) + 8;
       const labelSvg = fits
-        ? `<text x="${coord(sx + w / 2)}" y="${coord(yMid + 4)}" text-anchor="middle" style="font-size:11.5px;font-weight:700;fill:${textColor}">${esc(textStr)}</text>`
+        ? `<text x="${coord(sx + rawW / 2)}" y="${coord(yMid + 3.5)}" text-anchor="middle" style="font-size:10px;font-weight:500;fill:${st.textColor}">${esc(textStr)}</text>`
         : '';
-      return `<rect x="${coord(sx)}" y="${coord(barY)}" width="${coord(w)}" height="${coord(barHeight)}" class="segment-${segIdx}"${metricAttrs(s.r)}><title>${esc(row.label)} · ${esc(s.label)}: ${esc(textStr)}</title></rect>${labelSvg}`;
+      return `<rect x="${coord(sx)}" y="${coord(barY)}" width="${coord(drawW)}" height="${coord(barH)}" class="${st.cls}" style="fill:${st.fill}"${metricAttrs(s.r)}><title>${esc(row.label)} · ${esc(s.label)}: ${esc(textStr)}</title></rect>${labelSvg}`;
     }).join('');
-    const totalSvg = normalized
-      ? ''
-      : `<text x="${coord(cursor + 8)}" y="${coord(yMid + 4.5)}" text-anchor="start" class="chart-value">${esc(formattedTotals[i])}</text>`;
-    return renderMultilineText(wrapped[i], left - 12, yMid) + segs + totalSvg;
+    const totalSvg = `<text x="${coord(cursor + 6)}" y="${coord(yMid + 3.5)}" text-anchor="start" class="chart-value">${esc(formattedTotals[i])}</text>`;
+    return renderRowLabel(row, i, yMid) + segs + totalSvg;
   }).join('');
 
   return wrapChartSvg(width, height, chart, plainText, `${legend.svg}${normAxis}${body}`);
 }
 
 function renderHeatmapChart(chart, resolveDatum, plainText, chartIndex = null) {
-  const data = chart.data.map((d) => ({ ...d, r: resolveDatum(d) }));
-  if (!data.length || data.some((d) => !d.row || !d.column || !Number.isFinite(d.r.value))) {
+  const fmt = formatAxisFmt(chart);
+  const rawData = chart.data.map((d) => ({ ...d, r: resolveDatum(d) }));
+  if (!rawData.length || rawData.some((d) => !d.row || !d.column || !Number.isFinite(d.r.value))) {
     throw new Error(`Chart ${chart.title} contains invalid heatmap data.`);
   }
+  const vals = rawData.map((d) => d.r.value);
+  const minDigits = inferAlignedMinDigits(vals, fmt);
+  const data = rawData.map((d) => {
+    if (d.r.metricId) return d;
+    const itemFmt = {
+      format: d.format ?? fmt.format,
+      input_scale: d.input_scale ?? fmt.input_scale,
+      unit: d.unit ?? fmt.unit,
+      digits: d.digits ?? fmt.digits,
+    };
+    const aligned = formatChartNumber(d.r.value, itemFmt, { minDigits });
+    return { ...d, r: { ...d.r, formatted: aligned.formatted } };
+  });
+
   const rows = [...new Set(data.map((d) => d.row))];
   const cols = [...new Set(data.map((d) => d.column))];
   const hasN = data.some((d) => d.n != null || d.denominator != null);
-  const width = 820;
-  const { left, wrapped } = computeLeftMargin(rows, 196, 86, 220);
-  const right = 24;
+  const width = CHART_SVG_WIDTH;
+  const catFontPx = CHART_CRAFT_TOKENS.typographyPx.categoryLabel;
+  const { left, wrapped } = computeLeftMargin(rows, 146, 76, 160, catFontPx);
+  const right = 14;
   const gridW = width - left - right;
   const cellW = gridW / cols.length;
-  const tiltCols = cellW < 84 && cols.some((c) => estimateTextWidth(c, 12) > cellW - 8);
-  const top = tiltCols ? 88 : 74;
-  const cellH = hasN ? 52 : 42;
-  const bottom = 22;
+  const tiltCols = cellW < 74 && cols.some((c) => estimateTextWidth(c, catFontPx) > cellW - 8);
+  const hasMultiLineCol = !tiltCols && cols.some((c) => wrapLabelLines(c, Math.max(50, cellW - 8), catFontPx, 2).length > 1);
+  const top = tiltCols ? 82 : (hasMultiLineCol ? 64 : 54);
+  const cellH = hasN ? 38 : 32;
+  const bottom = 12;
   const height = top + rows.length * cellH + bottom;
 
-  const vals = data.map((d) => d.r.value);
   const min = Math.min(...vals);
   const max = Math.max(...vals);
-  const span = max - min || 1;
-  const fmt = formatAxisFmt(chart);
 
-  // Swiss architectural alabaster-to-charcoal sequential ramp (#F6F6F2 -> #1F1F1D)
-  const [r0, g0, b0] = SWISS_PALETTE.heatmapRgbStart;
-  const [r1, g1, b1] = SWISS_PALETTE.heatmapRgbEnd;
-  const cellColor = (t) => {
-    const cl = Math.max(0, Math.min(1, t));
-    const rCh = Math.round(r0 + (r1 - r0) * cl);
-    const gCh = Math.round(g0 + (g1 - g0) * cl);
-    const bCh = Math.round(b0 + (b1 - b0) * cl);
-    return `rgb(${rCh},${gCh},${bCh})`;
-  };
-
-  // Compact top-right color-scale legend with collision-free deterministic gradient ID
-  const scaleW = 120;
-  const scaleX = width - right - scaleW - 56;
+  // Compact top-right 5-step warm stone color-scale legend with collision-free deterministic gradient ID
+  const scaleW = 100;
+  const maxTickTxt = formatTickValue(max, fmt);
+  const maxTickW = estimateTextWidth(maxTickTxt, CHART_CRAFT_TOKENS.typographyPx.axisTick);
+  const scaleX = width - right - scaleW - Math.ceil(maxTickW) - 10;
   const gradHash = crypto
     .createHash('sha256')
     .update(JSON.stringify([chart.view_id ?? '', chartIndex ?? '', chart.title ?? '', rows, cols, vals]))
     .digest('hex')
     .slice(0, 12);
   const gradId = `hm-${gradHash}`;
-  const legendSvg = `<defs><linearGradient id="${gradId}" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="${SWISS_PALETTE.heatmapStart}"/><stop offset="100%" stop-color="${SWISS_PALETTE.heatmapEnd}"/></linearGradient></defs>`
-    + `<text x="${coord(scaleX - 8)}" y="20" text-anchor="end" class="axis-label">${esc(formatTickValue(min, fmt))}</text>`
-    + `<rect x="${coord(scaleX)}" y="11" width="${scaleW}" height="10" fill="url(#${gradId})" stroke="${SWISS_PALETTE.ruleSubtle}" stroke-width="0.75"/>`
-    + `<text x="${coord(scaleX + scaleW + 8)}" y="20" text-anchor="start" class="axis-label">${esc(formatTickValue(max, fmt))}</text>`;
+  const stops = SWISS_PALETTE.heatmap5Step;
+  const stopsSvg = stops.map((color, idx) => `<stop offset="${idx * 25}%" stop-color="${color}"/>`).join('');
+  const legendSvg = `<defs><linearGradient id="${gradId}" x1="0%" y1="0%" x2="100%" y2="0%">${stopsSvg}</linearGradient></defs>`
+    + `<text x="${coord(scaleX - 6)}" y="15" text-anchor="end" class="axis-label">${esc(formatTickValue(min, fmt))}</text>`
+    + `<rect x="${coord(scaleX)}" y="7" width="${scaleW}" height="8" fill="url(#${gradId})" stroke="${SWISS_PALETTE.ruleSubtle}" stroke-width="0.75"/>`
+    + `<text x="${coord(scaleX + scaleW + 6)}" y="15" text-anchor="start" class="axis-label">${esc(maxTickTxt)}</text>`;
 
   const colLabels = cols.map((c, i) => {
     const cx = left + (i + 0.5) * cellW;
     if (tiltCols) {
-      return `<text x="${coord(cx)}" y="${coord(top - 12)}" text-anchor="start" transform="rotate(-28 ${coord(cx)} ${coord(top - 12)})" class="axis-label">${esc(truncateText(c, 92, 11.5))}</text>`;
+      return `<text x="${coord(cx)}" y="${coord(top - 10)}" text-anchor="start" transform="rotate(-28 ${coord(cx)} ${coord(top - 10)})" class="axis-label">${esc(truncateText(c, 82, 10))}</text>`;
     }
-    const lines = wrapLabelLines(c, Math.max(54, cellW - 10), 12, 2);
-    return renderMultilineText(lines, cx, top - (lines.length > 1 ? 22 : 16), { anchor: 'middle', cls: 'axis-label', lineHeight: 14 });
+    const lines = wrapLabelLines(c, Math.max(50, cellW - 8), catFontPx, 2);
+    return renderMultilineText(lines, cx, top - (lines.length > 1 ? 18 : 13), {
+      anchor: 'middle',
+      cls: 'chart-label',
+      extraAttrs: ' data-focus="true"',
+      lineHeight: 13,
+      baselineOffset: 3.5,
+    });
   }).join('');
 
   const colIndexMap = new Map(cols.map((c, idx) => [c, idx]));
@@ -1961,18 +2728,22 @@ function renderHeatmapChart(chart, resolveDatum, plainText, chartIndex = null) {
   const cells = data.map((d) => {
     const cx = left + (colIndexMap.get(d.column) ?? -1) * cellW;
     const cy = top + (rowIndexMap.get(d.row) ?? -1) * cellH;
-    const norm = (d.r.value - min) / span;
-    const dark = norm > 0.52;
-    const fg = dark ? SWISS_PALETTE.surface : SWISS_PALETTE.ink;
-    const subFg = dark ? 'rgba(255,255,255,0.88)' : SWISS_PALETTE.inkSecondary;
+    const st = heatmapStepInfo(d.r.value, min, max);
     const nText = d.n != null ? `n=${d.n}` : (d.denominator != null ? String(d.denominator) : '');
-    const valY = nText ? cy + cellH * 0.44 : cy + cellH * 0.5 + 4.5;
-    return `<rect x="${coord(cx)}" y="${coord(cy)}" width="${coord(cellW)}" height="${coord(cellH)}" class="heat-cell" style="fill:${cellColor(norm)}"${metricAttrs(d.r)}><title>${esc(d.row)} × ${esc(d.column)}: ${esc(d.r.formatted)}${nText ? ` (${esc(nText)})` : ''}</title></rect>`
-      + `<text x="${coord(cx + cellW / 2)}" y="${coord(valY)}" text-anchor="middle" style="font-size:12.5px;font-weight:700;fill:${fg}">${esc(d.r.formatted)}</text>`
-      + (nText ? `<text x="${coord(cx + cellW / 2)}" y="${coord(cy + cellH * 0.77)}" text-anchor="middle" style="font-size:11.5px;font-weight:500;fill:${subFg}">${esc(nText)}</text>` : '');
+    const valY = nText ? cy + cellH * 0.44 : cy + cellH * 0.5 + 3.5;
+    const valWeight = st.step >= 3 ? 600 : 500;
+    const valFontSize = st.step >= 3 ? 11.5 : 11;
+    return `<rect x="${coord(cx + 1)}" y="${coord(cy + 1)}" width="${coord(Math.max(2, cellW - 2))}" height="${coord(Math.max(2, cellH - 2))}" class="heat-cell" style="fill:${st.fill}"${metricAttrs(d.r)}><title>${esc(d.row)} × ${esc(d.column)}: ${esc(d.r.formatted)}${nText ? ` (${esc(nText)})` : ''}</title></rect>`
+      + `<text x="${coord(cx + cellW / 2)}" y="${coord(valY)}" text-anchor="middle" style="font-size:${valFontSize}px;font-weight:${valWeight};fill:${st.fg}">${esc(d.r.formatted)}</text>`
+      + (nText ? `<text x="${coord(cx + cellW / 2)}" y="${coord(cy + cellH * 0.8)}" text-anchor="middle" style="font-size:10px;font-weight:450;fill:${st.subFg}">${esc(nText)}</text>` : '');
   }).join('');
 
-  const rowLabels = rows.map((_, i) => renderMultilineText(wrapped[i], left - 12, top + (i + 0.5) * cellH)).join('');
+  const rowLabels = rows.map((_, i) => renderMultilineText(wrapped[i], left - 10, top + (i + 0.5) * cellH, {
+    cls: 'chart-label',
+    extraAttrs: ' data-focus="true"',
+    lineHeight: 13,
+    baselineOffset: 3.5,
+  })).join('');
 
   return wrapChartSvg(width, height, chart, plainText, `${legendSvg}${colLabels}${rowLabels}${cells}`);
 }
@@ -2021,33 +2792,36 @@ function renderHistogramChart(chart, resolveDatum, plainText) {
     }));
   }
 
-  const width = 820;
-  const height = 340;
+  const width = CHART_SVG_WIDTH;
+  const height = chart.x_label ? 284 : 268;
+  const tickFontPx = CHART_CRAFT_TOKENS.typographyPx.axisTick;
   const yScale = computeAxisScale(bins.map((b) => b.value), {
     zeroBaseline: true,
     minOverride: chart.y_min ?? null,
     maxOverride: chart.y_max ?? null,
-    padRatio: 0.12,
+    padRatio: 0.14,
     targetTicks: 5,
     label: `${chart.title}:y`,
   });
 
   const yTickLabels = yScale.ticks.map((v) => formatTickValue(v, yFmt));
-  const left = Math.max(64, Math.min(118, Math.ceil(Math.max(...yTickLabels.map((t) => estimateTextWidth(t, 12))) + 18)));
-  const right = 32;
-  const top = 40;
-  const bottom = chart.x_label ? 68 : 48;
+  const left = Math.max(44, Math.min(96, Math.ceil(Math.max(...yTickLabels.map((t) => estimateTextWidth(t, tickFontPx))) + 14)));
+  const right = 16;
+  const top = 32;
+  const bottom = chart.x_label ? 50 : 34;
   const plotW = width - left - right;
   const plotH = height - top - bottom;
   const y = (v) => top + plotH * (1 - (v - yScale.min) / (yScale.max - yScale.min || 1));
   const base = height - bottom;
 
-  const gridSvg = renderHorizontalGrid(yScale.ticks, yTickLabels, { left, right, width, y });
+  const gridSvg = renderHorizontalGrid(yScale.ticks, yTickLabels, { left, right, width, y, tickGap: 7, baselineOffset: 3.5 });
 
   const slotW = plotW / bins.length;
-  const barW = Math.min(isPreBinned ? 64 : 56, Math.max(12, slotW - (isPreBinned ? 12 : 3)));
+  const barW = isPreBinned
+    ? Math.min(54, Math.max(14, slotW * 0.62))
+    : Math.max(8, slotW - 2);
   const showDirect = bins.length <= 12;
-  const maxBinLabelW = Math.max(...bins.map((b) => estimateTextWidth(b.label, 11.5)));
+  const maxBinLabelW = Math.max(...bins.map((b) => estimateTextWidth(b.label, tickFontPx)));
   const thinStep = maxBinLabelW + 8 > slotW ? Math.ceil((maxBinLabelW + 10) / slotW) : 1;
 
   const barsSvg = bins.map((b, i) => {
@@ -2056,17 +2830,17 @@ function renderHistogramChart(chart, resolveDatum, plainText) {
     const by = y(b.value);
     const bh = Math.max(0, base - by);
     const valSvg = showDirect && b.value > 0
-      ? `<text x="${coord(cx)}" y="${coord(Math.max(top + 12, by - 7))}" text-anchor="middle" class="chart-value${b.highlight ? ' is-accent' : ''}">${esc(b.formatted)}</text>`
+      ? `<text x="${coord(cx)}" y="${coord(Math.max(top + 10, by - 5))}" text-anchor="middle" class="chart-value${b.highlight ? ' is-accent' : ''}">${esc(b.formatted)}</text>`
       : '';
     const showX = i === 0 || i === bins.length - 1 || i % thinStep === 0;
     const xLbl = showX
-      ? `<text x="${coord(cx)}" y="${coord(base + 18)}" text-anchor="middle" class="axis-label">${esc(truncateText(b.label, Math.max(54, slotW * thinStep - 6), 11.5))}</text>`
+      ? `<text x="${coord(cx)}" y="${coord(base + 15)}" text-anchor="middle" class="axis-label">${esc(truncateText(b.label, Math.max(46, slotW * thinStep - 6), tickFontPx))}</text>`
       : '';
     return `<rect x="${coord(bx)}" y="${coord(by)}" width="${coord(barW)}" height="${coord(bh)}" class="bar${b.highlight ? ' is-highlight' : ''}"><title>${esc(b.label)}: ${esc(b.formatted)}</title></rect>${valSvg}${xLbl}`;
   }).join('');
 
-  const yTitle = `<text x="${coord(left)}" y="${coord(top - 16)}" text-anchor="start" class="axis-title">${esc(chart.y_label ?? '频数')}</text>`;
-  const xTitle = chart.x_label ? `<text x="${coord(left + plotW / 2)}" y="${coord(height - 12)}" text-anchor="middle" class="axis-title">${esc(chart.x_label)}</text>` : '';
+  const yTitle = `<text x="${coord(left)}" y="${coord(top - 12)}" text-anchor="start" class="axis-title">${esc(chart.y_label ?? '频数')}</text>`;
+  const xTitle = chart.x_label ? `<text x="${coord(left + plotW / 2)}" y="${coord(height - 10)}" text-anchor="middle" class="axis-title">${esc(chart.x_label)}</text>` : '';
   const xAxis = `<line x1="${coord(left)}" y1="${coord(base)}" x2="${coord(width - right)}" y2="${coord(base)}" class="axis"/>`;
 
   return wrapChartSvg(width, height, chart, plainText, `${gridSvg}${yTitle}${barsSvg}${xAxis}${xTitle}`);
@@ -2076,8 +2850,9 @@ function renderEcdfChart(chart, resolveDatum, plainText) {
   const { isPre, points } = deriveEcdfPoints(chart, resolveDatum);
   const xFmt = formatAxisFmt(chart);
 
-  const width = 820;
-  const height = 348;
+  const width = CHART_SVG_WIDTH;
+  const height = chart.x_label ? 292 : 276;
+  const valFontPx = CHART_CRAFT_TOKENS.typographyPx.valueLabel;
   const xScale = computeAxisScale(points.map((pt) => pt.x), {
     zeroBaseline: chart.zero_baseline ?? false,
     minOverride: chart.x_min ?? null,
@@ -2087,10 +2862,10 @@ function renderEcdfChart(chart, resolveDatum, plainText) {
     label: `${chart.title}:x`,
   });
 
-  const left = 68;
-  const right = 42;
-  const top = 38;
-  const bottom = chart.x_label ? 66 : 48;
+  const left = 48;
+  const right = 24;
+  const top = 30;
+  const bottom = chart.x_label ? 50 : 34;
   const plotW = width - left - right;
   const plotH = height - top - bottom;
   const x = (v) => left + (plotW * (v - xScale.min)) / (xScale.max - xScale.min || 1);
@@ -2099,12 +2874,12 @@ function renderEcdfChart(chart, resolveDatum, plainText) {
   const yTicks = [0, 0.25, 0.5, 0.75, 1];
   const yGrid = yTicks.map((p) => (
     `<line x1="${coord(left)}" y1="${coord(y(p))}" x2="${coord(width - right)}" y2="${coord(y(p))}" class="grid"/>`
-    + `<text x="${coord(left - 10)}" y="${coord(y(p) + 4)}" text-anchor="end" class="axis-label">${Math.round(p * 100)}%</text>`
+    + `<text x="${coord(left - 7)}" y="${coord(y(p) + 3.5)}" text-anchor="end" class="axis-label">${Math.round(p * 100)}%</text>`
   )).join('');
 
   const xTicks = xScale.ticks.map((v) => (
-    `<line x1="${coord(x(v))}" y1="${coord(height - bottom)}" x2="${coord(x(v))}" y2="${coord(height - bottom + 5)}" class="axis"/>`
-    + `<text x="${coord(x(v))}" y="${coord(height - bottom + 20)}" text-anchor="middle" class="axis-label">${esc(formatTickValue(v, xFmt))}</text>`
+    `<line x1="${coord(x(v))}" y1="${coord(height - bottom)}" x2="${coord(x(v))}" y2="${coord(height - bottom + 4)}" class="axis"/>`
+    + `<text x="${coord(x(v))}" y="${coord(height - bottom + 15)}" text-anchor="middle" class="axis-label">${esc(formatTickValue(v, xFmt))}</text>`
   )).join('');
 
   // Step-after curve for raw ECDF, clean monotonic polyline for pre-computed percentiles
@@ -2121,10 +2896,10 @@ function renderEcdfChart(chart, resolveDatum, plainText) {
   } else {
     const poly = points.map((pt) => `${coord(x(pt.x))},${coord(y(pt.p))}`).join(' ');
     curveSvg = `<polyline points="${poly}" class="line"/>`
-      + points.map((pt) => `<circle cx="${coord(x(pt.x))}" cy="${coord(y(pt.p))}" r="3.5" class="line-dot"><title>${esc(formatChartNumber(pt.x, xFmt).formatted)}: ${formatNumber(pt.p * 100, 1)}%</title></circle>`).join('');
+      + points.map((pt) => `<circle cx="${coord(x(pt.x))}" cy="${coord(y(pt.p))}" r="2.8" class="line-dot"><title>${esc(formatChartNumber(pt.x, xFmt).formatted)}: ${formatNumber(pt.p * 100, 1)}%</title></circle>`).join('');
   }
 
-  // Interpolate P50 & P90 reference crosshairs
+  // Interpolate P50 & P90 reference crosshairs with collision-checked placement
   const quantileX = (q) => {
     for (let i = 0; i < points.length; i += 1) {
       if (points[i].p >= q) {
@@ -2136,29 +2911,65 @@ function renderEcdfChart(chart, resolveDatum, plainText) {
     }
     return points.at(-1).x;
   };
+  const refBoxes = [];
   const refMarks = [
-    { label: 'P50', q: 0.5 },
-    { label: 'P90', q: 0.9 },
-  ].map(({ label, q }) => {
+    { label: 'P50', q: 0.5, isAccent: false },
+    { label: 'P90', q: 0.9, isAccent: true },
+  ].map(({ label, q, isAccent }) => {
     const qxVal = quantileX(q);
     const qx = x(qxVal);
     const qy = y(q);
     const fmtX = formatChartNumber(qxVal, xFmt).formatted;
     const callout = `${label}: ${fmtX}`;
-    const calloutW = estimateTextWidth(callout, 12.5);
-    // ECDF is monotonically increasing: top-left (x < qx, y > q) and bottom-right (x > qx, y < q) are strictly curve-free!
-    const useTopLeft = (qx - 10 - calloutW) >= (left + 6);
-    const anchor = useTopLeft ? 'end' : 'start';
-    const tx = useTopLeft ? qx - 10 : qx + 10;
-    const ty = useTopLeft ? Math.max(top + 13, qy - 8) : Math.min(height - bottom - 8, qy + 18);
+    const calloutW = estimateTextWidth(callout, valFontPx);
+    // ECDF is monotonically increasing: top-left (x < qx, y > q) and bottom-right (x > qx, y < q) are curve-free
+    const candidates = [
+      { anchor: 'end', tx: qx - 8, ty: Math.max(top + 11, qy - 6) },
+      { anchor: 'start', tx: qx + 8, ty: Math.min(height - bottom - 6, qy + 15) },
+      { anchor: 'end', tx: qx - 8, ty: Math.min(height - bottom - 6, qy + 15) },
+      { anchor: 'start', tx: qx + 8, ty: Math.max(top + 11, qy - 6) },
+    ];
+    let chosen = candidates[0];
+    let bestPen = Infinity;
+    for (const c of candidates) {
+      let cx = c.tx;
+      const cy = c.ty;
+      let pen = 0;
+      const box = makeTextBox(cx, cy, callout, { anchor: c.anchor, fontSize: valFontPx, height: 13 });
+      if (box.x1 < left + 4) {
+        const shift = left + 4 - box.x1;
+        cx += shift;
+        box.x1 += shift;
+        box.x2 += shift;
+        pen += 30;
+      }
+      if (box.x2 > width - right - 4) {
+        const shift = box.x2 - (width - right - 4);
+        cx -= shift;
+        box.x1 -= shift;
+        box.x2 -= shift;
+        pen += 30;
+      }
+      for (const prev of refBoxes) {
+        if (boxesOverlap(box, prev, 3)) pen += 200;
+      }
+      if (c.anchor === 'end' && qx - 8 - calloutW < left + 4) pen += 15;
+      if (pen < bestPen) {
+        bestPen = pen;
+        chosen = { anchor: c.anchor, tx: cx, ty: cy, box };
+      }
+    }
+    refBoxes.push(chosen.box);
+    const dotCls = isAccent ? 'dot is-highlight' : 'dot is-strong';
+    const valCls = isAccent ? 'chart-value is-accent' : 'chart-value is-strong';
     return `<line x1="${coord(left)}" y1="${coord(qy)}" x2="${coord(qx)}" y2="${coord(qy)}" class="benchmark"/>`
       + `<line x1="${coord(qx)}" y1="${coord(qy)}" x2="${coord(qx)}" y2="${coord(height - bottom)}" class="benchmark"/>`
-      + `<circle cx="${coord(qx)}" cy="${coord(qy)}" r="4.5" class="dot is-highlight"/>`
-      + `<text x="${coord(tx)}" y="${coord(ty)}" text-anchor="${anchor}" class="chart-value is-accent">${esc(callout)}</text>`;
+      + `<circle cx="${coord(qx)}" cy="${coord(qy)}" r="3.8" class="${dotCls}"/>`
+      + `<text x="${coord(chosen.tx)}" y="${coord(chosen.ty)}" text-anchor="${chosen.anchor}" class="${valCls}">${esc(callout)}</text>`;
   }).join('');
 
-  const yTitle = `<text x="${coord(left)}" y="${coord(top - 16)}" text-anchor="start" class="axis-title">${esc(chart.y_label ?? '累计占比')}</text>`;
-  const xTitle = chart.x_label ? `<text x="${coord(left + plotW / 2)}" y="${coord(height - 12)}" text-anchor="middle" class="axis-title">${esc(chart.x_label)}</text>` : '';
+  const yTitle = `<text x="${coord(left)}" y="${coord(top - 12)}" text-anchor="start" class="axis-title">${esc(chart.y_label ?? '累计占比')}</text>`;
+  const xTitle = chart.x_label ? `<text x="${coord(left + plotW / 2)}" y="${coord(height - 10)}" text-anchor="middle" class="axis-title">${esc(chart.x_label)}</text>` : '';
   const xAxis = `<line x1="${coord(left)}" y1="${coord(height - bottom)}" x2="${coord(width - right)}" y2="${coord(height - bottom)}" class="axis"/>`;
 
   return wrapChartSvg(width, height, chart, plainText, `${yGrid}${yTitle}${refMarks}${curveSvg}${xAxis}${xTicks}${xTitle}`);
@@ -2178,12 +2989,18 @@ function renderBoxChart(chart, resolveDatum, plainText) {
       if ([min, q1, median, q3, max].some((v) => !Number.isFinite(v))) {
         throw new Error(`Chart ${chart.title} contains non-finite 5-number box data.`);
       }
+      const itemFmt = {
+        format: d.format ?? xFmt.format,
+        input_scale: d.input_scale ?? xFmt.input_scale,
+        unit: d.unit ?? xFmt.unit,
+        digits: d.digits ?? xFmt.digits,
+      };
       return {
         label: d.label,
         min, q1, median, q3, max, outliers,
         highlight: d.highlight === true || chart.highlight === d.label,
-        medianFmt: formatChartNumber(median, d).formatted,
-        iqrFmt: `${formatChartNumber(q1, d).formatted}–${formatChartNumber(q3, d).formatted}`,
+        medianFmt: formatChartNumber(median, itemFmt).formatted,
+        iqrFmt: `${formatChartNumber(q1, itemFmt).formatted}–${formatChartNumber(q3, itemFmt).formatted}`,
       };
     }
     const low = resolveDatum(d, 'low');
@@ -2198,16 +3015,17 @@ function renderBoxChart(chart, resolveDatum, plainText) {
     };
   });
 
-  const width = 820;
-  const { left, wrapped, hasWrapped } = computeLeftMargin(rows.map((r) => r.label));
+  const width = CHART_SVG_WIDTH;
+  const catFontPx = CHART_CRAFT_TOKENS.typographyPx.categoryLabel;
+  const valFontPx = CHART_CRAFT_TOKENS.typographyPx.valueLabel;
+  const { left, wrapped, hasWrapped } = computeLeftMargin(rows.map((r) => r.label), 152, 72, 174, catFontPx);
   const rightTexts = rows.map((r) => `中位 ${r.medianFmt}`);
-  const right = Math.max(108, Math.min(168, Math.ceil(Math.max(...rightTexts.map((t) => estimateTextWidth(t, 12))) + 20)));
+  const right = Math.max(88, Math.min(144, Math.ceil(Math.max(...rightTexts.map((t) => estimateTextWidth(t, valFontPx))) + 18)));
   const hasBench = Number.isFinite(chart.benchmark);
-  const top = hasBench ? 36 : 28;
-  const bottom = 38;
-  const { rowH } = adaptiveRowMetrics(rows.length, hasWrapped);
-  const actualRowH = Math.max(46, rowH);
-  const height = Math.max(196, top + rows.length * actualRowH + bottom);
+  const top = hasBench ? 28 : 18;
+  const bottom = 28;
+  const actualRowH = Math.max(hasWrapped ? 38 : 32, rows.length <= 4 ? 36 : 32);
+  const height = Math.max(152, top + rows.length * actualRowH + bottom);
 
   const allVals = rows.flatMap((r) => [r.min, r.q1, r.median, r.q3, r.max, ...r.outliers]);
   if (hasBench) allVals.push(chart.benchmark);
@@ -2219,13 +3037,13 @@ function renderBoxChart(chart, resolveDatum, plainText) {
     targetTicks: 5,
     label: `${chart.title}:x`,
   });
-  const plotW = width - left - right;
+  const plotW = Math.max(160, width - left - right);
   const x = (v) => left + (plotW * (v - scale.min)) / (scale.max - scale.min || 1);
 
   const gridSvg = renderVerticalGrid(
     scale.ticks,
     scale.ticks.map((v) => formatTickValue(v, xFmt)),
-    { top, bottom, height, x },
+    { top, bottom, height, x, labelBottomOffset: 8 },
   );
 
   const benchSvg = hasBench
@@ -2239,6 +3057,9 @@ function renderBoxChart(chart, resolveDatum, plainText) {
       height,
       width,
       right,
+      lineTop: top - 4,
+      labelY: top - 10,
+      fontSize: CHART_CRAFT_TOKENS.typographyPx.axisTick,
     })
     : '';
 
@@ -2249,15 +3070,16 @@ function renderBoxChart(chart, resolveDatum, plainText) {
     const xMed = x(r.median);
     const xQ3 = x(r.q3);
     const xMax = x(r.max);
-    const boxH = 22;
+    const boxH = 18;
     const whiskers = `<line x1="${coord(xMin)}" y1="${coord(yMid)}" x2="${coord(xMax)}" y2="${coord(yMid)}" class="box-line"/>`
-      + `<line x1="${coord(xMin)}" y1="${coord(yMid - 6)}" x2="${coord(xMin)}" y2="${coord(yMid + 6)}" class="box-line"/>`
-      + `<line x1="${coord(xMax)}" y1="${coord(yMid - 6)}" x2="${coord(xMax)}" y2="${coord(yMid + 6)}" class="box-line"/>`;
+      + `<line x1="${coord(xMin)}" y1="${coord(yMid - 5)}" x2="${coord(xMin)}" y2="${coord(yMid + 5)}" class="box-line"/>`
+      + `<line x1="${coord(xMax)}" y1="${coord(yMid - 5)}" x2="${coord(xMax)}" y2="${coord(yMid + 5)}" class="box-line"/>`;
     const box = `<rect x="${coord(xQ1)}" y="${coord(yMid - boxH / 2)}" width="${coord(Math.max(3, xQ3 - xQ1))}" height="${boxH}" class="box-fill${r.highlight ? ' is-highlight' : ''}"><title>${esc(r.label)} IQR: ${esc(r.iqrFmt)}, 中位: ${esc(r.medianFmt)}</title></rect>`;
-    const med = `<line x1="${coord(xMed)}" y1="${coord(yMid - boxH / 2 - 2)}" x2="${coord(xMed)}" y2="${coord(yMid + boxH / 2 + 2)}" class="box-median${r.highlight ? ' is-highlight' : ''}"/>`;
-    const outs = r.outliers.map((o) => `<circle cx="${coord(x(o))}" cy="${coord(yMid)}" r="3.5" class="dot start"><title>离群点: ${esc(formatChartNumber(o, xFmt).formatted)}</title></circle>`).join('');
-    const directMed = `<text x="${coord(width - right + 14)}" y="${coord(yMid + 4.5)}" text-anchor="start" class="chart-value${r.highlight ? ' is-accent' : ''}">${esc(rightTexts[i])}</text>`;
-    return renderMultilineText(wrapped[i], left - 12, yMid) + whiskers + box + med + outs + directMed;
+    const med = `<line x1="${coord(xMed)}" y1="${coord(yMid - boxH / 2 - 1.5)}" x2="${coord(xMed)}" y2="${coord(yMid + boxH / 2 + 1.5)}" class="box-median${r.highlight ? ' is-highlight' : ''}"/>`;
+    const outs = r.outliers.map((o) => `<circle cx="${coord(x(o))}" cy="${coord(yMid)}" r="3" class="dot start"><title>离群点: ${esc(formatChartNumber(o, xFmt).formatted)}</title></circle>`).join('');
+    const directMed = `<text x="${coord(width - right + 10)}" y="${coord(yMid + 3.5)}" text-anchor="start" class="chart-value${r.highlight ? ' is-accent' : ''}">${esc(rightTexts[i])}</text>`;
+    const focusAttr = r.highlight ? ' data-focus="true"' : '';
+    return renderMultilineText(wrapped[i], left - 10, yMid, { cls: 'chart-label', extraAttrs: focusAttr, lineHeight: 13, baselineOffset: 3.5 }) + whiskers + box + med + outs + directMed;
   }).join('');
 
   const xAxis = `<line x1="${coord(left)}" y1="${coord(height - bottom)}" x2="${coord(width - right)}" y2="${coord(height - bottom)}" class="axis"/>`;
@@ -2265,43 +3087,64 @@ function renderBoxChart(chart, resolveDatum, plainText) {
 }
 
 function renderIntervalChart(chart, resolveDatum, plainText) {
-  const data = chart.data.map((d) => ({
+  const xFmt = formatAxisFmt(chart);
+  const rawData = chart.data.map((d) => ({
     ...d,
     low: resolveDatum(d, 'low'),
     mid: resolveDatum(d, 'mid'),
     high: resolveDatum(d, 'high'),
   }));
-  if (!data.length || data.some((d) => [d.low, d.mid, d.high].some((v) => !Number.isFinite(v.value)))) {
+  if (!rawData.length || rawData.some((d) => [d.low, d.mid, d.high].some((v) => !Number.isFinite(v.value)))) {
     throw new Error(`Chart ${chart.title} contains invalid interval data.`);
   }
-  const width = 820;
-  const xFmt = formatAxisFmt(chart);
-  const { left, wrapped, hasWrapped } = computeLeftMargin(data.map((d) => d.label));
-  const summaryTexts = data.map((d) => `${d.mid.formatted} [${d.low.formatted}, ${d.high.formatted}]`);
-  const right = Math.max(150, Math.min(220, Math.ceil(Math.max(...summaryTexts.map((t) => estimateTextWidth(t, 11.5))) + 22)));
-  const hasBench = Number.isFinite(chart.benchmark);
-  const top = hasBench ? 36 : 24;
-  const bottom = 38;
-  const { rowH } = adaptiveRowMetrics(data.length, hasWrapped);
-  const actualRowH = Math.max(46, rowH);
-  const height = Math.max(196, top + data.length * actualRowH + bottom);
+  const vals = rawData.flatMap((d) => [d.low.value, d.mid.value, d.high.value]);
+  const minDigits = inferAlignedMinDigits(vals, xFmt);
+  const data = rawData.map((d) => {
+    const itemFmt = {
+      format: d.format ?? xFmt.format,
+      input_scale: d.input_scale ?? xFmt.input_scale,
+      unit: d.unit ?? xFmt.unit,
+      digits: d.digits ?? xFmt.digits,
+    };
+    const lowFmt = d.low.metricId ? d.low.formatted : formatChartNumber(d.low.value, itemFmt, { minDigits }).formatted;
+    const midFmt = d.mid.metricId ? d.mid.formatted : formatChartNumber(d.mid.value, itemFmt, { minDigits }).formatted;
+    const highFmt = d.high.metricId ? d.high.formatted : formatChartNumber(d.high.value, itemFmt, { minDigits }).formatted;
+    return {
+      ...d,
+      low: { ...d.low, formatted: lowFmt },
+      mid: { ...d.mid, formatted: midFmt },
+      high: { ...d.high, formatted: highFmt },
+    };
+  });
 
-  const vals = data.flatMap((d) => [d.low.value, d.mid.value, d.high.value]);
-  if (hasBench) vals.push(chart.benchmark);
-  const scale = computeAxisScale(vals, {
+  const width = CHART_SVG_WIDTH;
+  const catFontPx = CHART_CRAFT_TOKENS.typographyPx.categoryLabel;
+  const valFontPx = CHART_CRAFT_TOKENS.typographyPx.valueLabel;
+  const tickFontPx = CHART_CRAFT_TOKENS.typographyPx.axisTick;
+  const { left, wrapped, hasWrapped } = computeLeftMargin(data.map((d) => d.label), 148, 72, 166, catFontPx);
+  const summaryTexts = data.map((d) => `${d.mid.formatted} [${d.low.formatted}, ${d.high.formatted}]`);
+  const right = Math.max(124, Math.min(186, Math.ceil(Math.max(...summaryTexts.map((t) => estimateTextWidth(t, valFontPx))) + 18)));
+  const hasBench = Number.isFinite(chart.benchmark);
+  const top = hasBench ? 28 : 18;
+  const bottom = 28;
+  const actualRowH = Math.max(hasWrapped ? 36 : 30, data.length <= 4 ? 34 : 30);
+  const height = Math.max(148, top + data.length * actualRowH + bottom);
+
+  const allVals = hasBench ? [...vals, chart.benchmark] : vals;
+  const scale = computeAxisScale(allVals, {
     zeroBaseline: chart.zero_baseline,
     minOverride: chart.x_min ?? null,
     maxOverride: chart.x_max ?? null,
     padRatio: 0.08,
     label: `${chart.title}:x`,
   });
-  const plotW = width - left - right;
+  const plotW = Math.max(160, width - left - right);
   const x = (v) => left + (plotW * (v - scale.min)) / (scale.max - scale.min || 1);
 
   const gridSvg = renderVerticalGrid(
     scale.ticks,
     scale.ticks.map((v) => formatTickValue(v, xFmt)),
-    { top, bottom, height, x },
+    { top, bottom, height, x, zeroAxis: hasBench && chart.benchmark === 0, labelBottomOffset: 8 },
   );
 
   const benchSvg = hasBench
@@ -2315,8 +3158,14 @@ function renderIntervalChart(chart, resolveDatum, plainText) {
       height,
       width,
       right,
+      lineTop: top - 4,
+      labelY: top - 10,
+      fontSize: tickFontPx,
     })
     : '';
+
+  const isNegRow = (d) => d.high.value < 0 || (d.mid.value < 0 && hasBench && chart.benchmark === 0);
+  const hasNeg = data.some(isNegRow);
 
   const marks = data.map((d, i) => {
     const yMid = top + i * actualRowH + actualRowH / 2;
@@ -2324,15 +3173,21 @@ function renderIntervalChart(chart, resolveDatum, plainText) {
     const xMi = x(d.mid.value);
     const xHi = x(d.high.value);
     const hi = d.highlight === true || chart.highlight === d.label;
-    const neg = d.high.value < 0 || (d.mid.value < 0 && hasBench && chart.benchmark === 0);
-    const dotCls = hi ? 'dot is-highlight' : 'dot';
-    const valCls = hi ? 'chart-value is-accent' : (neg ? 'chart-value is-negative' : 'chart-value');
-    return renderMultilineText(wrapped[i], left - 12, yMid)
-      + `<line x1="${coord(xLo)}" y1="${coord(yMid)}" x2="${coord(xHi)}" y2="${coord(yMid)}" class="box-line"/>`
-      + `<line x1="${coord(xLo)}" y1="${coord(yMid - 5)}" x2="${coord(xLo)}" y2="${coord(yMid + 5)}" class="box-line"/>`
-      + `<line x1="${coord(xHi)}" y1="${coord(yMid - 5)}" x2="${coord(xHi)}" y2="${coord(yMid + 5)}" class="box-line"/>`
-      + `<circle cx="${coord(xMi)}" cy="${coord(yMid)}" r="${hi ? 6 : 5}" class="${dotCls}"${metricAttrs(d.mid)}><title>${esc(d.label)}: ${esc(summaryTexts[i])}</title></circle>`
-      + `<text x="${coord(width - right + 14)}" y="${coord(yMid + 4)}" text-anchor="start" class="${valCls}" style="font-size:11.5px">${esc(summaryTexts[i])}</text>`;
+    const neg = isNegRow(d);
+    const dotCls = neg
+      ? 'dot is-negative'
+      : (hi ? (hasNeg ? 'dot is-strong' : 'dot is-highlight') : 'dot');
+    const valCls = neg
+      ? 'chart-value is-negative'
+      : (hi ? (hasNeg ? 'chart-value is-strong' : 'chart-value is-accent') : 'chart-value');
+    const lineStyle = neg ? ` style="stroke:${SWISS_PALETTE.accent}"` : (hi ? ` style="stroke:${SWISS_PALETTE.inkDeep}"` : '');
+    const focusAttr = (hi || neg) ? ' data-focus="true"' : '';
+    return renderMultilineText(wrapped[i], left - 10, yMid, { cls: 'chart-label', extraAttrs: focusAttr, lineHeight: 13, baselineOffset: 3.5 })
+      + `<line x1="${coord(xLo)}" y1="${coord(yMid)}" x2="${coord(xHi)}" y2="${coord(yMid)}" class="box-line"${lineStyle}/>`
+      + `<line x1="${coord(xLo)}" y1="${coord(yMid - 4.5)}" x2="${coord(xLo)}" y2="${coord(yMid + 4.5)}" class="box-line"${lineStyle}/>`
+      + `<line x1="${coord(xHi)}" y1="${coord(yMid - 4.5)}" x2="${coord(xHi)}" y2="${coord(yMid + 4.5)}" class="box-line"${lineStyle}/>`
+      + `<circle cx="${coord(xMi)}" cy="${coord(yMid)}" r="${hi || neg ? 4.8 : 4}" class="${dotCls}"${metricAttrs(d.mid)}><title>${esc(d.label)}: ${esc(summaryTexts[i])}</title></circle>`
+      + `<text x="${coord(width - right + 10)}" y="${coord(yMid + 3.5)}" text-anchor="start" class="${valCls}">${esc(summaryTexts[i])}</text>`;
   }).join('');
 
   const xAxis = `<line x1="${coord(left)}" y1="${coord(height - bottom)}" x2="${coord(width - right)}" y2="${coord(height - bottom)}" class="axis"/>`;
@@ -2352,13 +3207,15 @@ function renderStripChart(chart, resolveDatum, plainText) {
     return { group: g, median: med, formatted: `中位 ${formatChartNumber(med, xFmt).formatted}` };
   });
 
-  const width = 820;
-  const { left, wrapped, hasWrapped } = computeLeftMargin(groups, 210, 96, 240);
-  const right = Math.max(108, Math.min(168, Math.ceil(Math.max(...groupMedians.map((m) => estimateTextWidth(m.formatted, 12))) + 20)));
-  const top = 28;
-  const bottom = 38;
-  const rowH = Math.max(hasWrapped ? 54 : 48, groups.length <= 3 ? 64 : 50);
-  const height = Math.max(200, top + groups.length * rowH + bottom);
+  const width = CHART_SVG_WIDTH;
+  const catFontPx = CHART_CRAFT_TOKENS.typographyPx.categoryLabel;
+  const valFontPx = CHART_CRAFT_TOKENS.typographyPx.valueLabel;
+  const { left, wrapped, hasWrapped } = computeLeftMargin(groups, 168, 86, 186, catFontPx);
+  const right = Math.max(84, Math.min(138, Math.ceil(Math.max(...groupMedians.map((m) => estimateTextWidth(m.formatted, valFontPx))) + 16)));
+  const top = 18;
+  const bottom = 28;
+  const rowH = Math.max(hasWrapped ? 44 : 40, groups.length <= 3 ? 48 : 40);
+  const height = Math.max(168, top + groups.length * rowH + bottom);
 
   const vals = data.map((d) => d.r.value);
   const scale = computeAxisScale(vals, {
@@ -2368,7 +3225,7 @@ function renderStripChart(chart, resolveDatum, plainText) {
     padRatio: 0.08,
     label: `${chart.title}:x`,
   });
-  const plotW = width - left - right;
+  const plotW = Math.max(160, width - left - right);
   const x = (v) => left + (plotW * (v - scale.min)) / (scale.max - scale.min || 1);
   const groupIndexMap = new Map(groups.map((g, idx) => [g, idx]));
   const yCenter = (g) => top + ((groupIndexMap.get(g) ?? -1) + 0.5) * rowH;
@@ -2376,27 +3233,28 @@ function renderStripChart(chart, resolveDatum, plainText) {
   const gridSvg = renderVerticalGrid(
     scale.ticks,
     scale.ticks.map((v) => formatTickValue(v, xFmt)),
-    { top, bottom, height, x },
+    { top, bottom, height, x, labelBottomOffset: 8 },
   );
 
   const labelsSvg = groups.map((g, i) => {
     const ym = yCenter(g);
+    const hi = chart.highlight === g;
     const bandSep = i > 0 ? `<line x1="${coord(left)}" y1="${coord(top + i * rowH)}" x2="${coord(width - right)}" y2="${coord(top + i * rowH)}" class="grid"/>` : '';
-    return bandSep + renderMultilineText(wrapped[i], left - 12, ym);
+    return bandSep + renderMultilineText(wrapped[i], left - 10, ym, { cls: 'chart-label', extraAttrs: hi ? ' data-focus="true"' : '', lineHeight: 13, baselineOffset: 3.5 });
   }).join('');
 
   const pointsSvg = data.map((d, i) => {
     const hi = d.highlight === true || chart.highlight === d.label;
-    const jitter = ((((i * 19 + 7) % 13) - 6) / 6) * 12;
-    return `<circle cx="${coord(x(d.r.value))}" cy="${coord(yCenter(d.label) + jitter)}" r="4.2" class="strip-dot${hi ? ' is-highlight' : ''}"${metricAttrs(d.r)}><title>${esc(d.label)}: ${esc(d.r.formatted)}</title></circle>`;
+    const jitter = ((((i * 19 + 7) % 13) - 6) / 6) * 9.5;
+    return `<circle cx="${coord(x(d.r.value))}" cy="${coord(yCenter(d.label) + jitter)}" r="3.4" class="strip-dot${hi ? ' is-highlight' : ''}"${metricAttrs(d.r)}><title>${esc(d.label)}: ${esc(d.r.formatted)}</title></circle>`;
   }).join('');
 
   const mediansSvg = groupMedians.map((gm) => {
     const ym = yCenter(gm.group);
     const xm = x(gm.median);
     const hi = chart.highlight === gm.group;
-    return `<line x1="${coord(xm)}" y1="${coord(ym - 15)}" x2="${coord(xm)}" y2="${coord(ym + 15)}" class="box-median is-highlight"/>`
-      + `<text x="${coord(width - right + 14)}" y="${coord(ym + 4.5)}" text-anchor="start" class="chart-value${hi ? ' is-accent' : ''}">${esc(gm.formatted)}</text>`;
+    return `<line x1="${coord(xm)}" y1="${coord(ym - 12)}" x2="${coord(xm)}" y2="${coord(ym + 12)}" class="box-median${hi ? ' is-highlight' : ''}"/>`
+      + `<text x="${coord(width - right + 10)}" y="${coord(ym + 3.5)}" text-anchor="start" class="chart-value${hi ? ' is-accent' : ''}">${esc(gm.formatted)}</text>`;
   }).join('');
 
   const xAxis = `<line x1="${coord(left)}" y1="${coord(height - bottom)}" x2="${coord(width - right)}" y2="${coord(height - bottom)}" class="axis"/>`;
@@ -2404,20 +3262,39 @@ function renderStripChart(chart, resolveDatum, plainText) {
 }
 
 function renderSmallMultipleLineChart(chart, resolveDatum, plainText) {
-  const series = chart.data.map((s, si) => ({
+  const yFmt = formatAxisFmt(chart);
+  const rawSeries = chart.data.map((s, si) => ({
     ...s,
     index: si,
     hi: s.highlight === true || chart.highlight === s.label,
     points: (s.points ?? []).map((p) => ({ ...p, r: resolveDatum(p) })),
   }));
-  if (!series.length || series.some((s) => !s.points.length || s.points.some((p) => !Number.isFinite(p.r.value)))) {
+  if (!rawSeries.length || rawSeries.some((s) => !s.points.length || s.points.some((p) => !Number.isFinite(p.r.value)))) {
     throw new Error(`Chart ${chart.title} contains invalid small-multiple-line data.`);
   }
+  const allVals = rawSeries.flatMap((s) => s.points.map((p) => p.r.value));
+  const minDigits = inferAlignedMinDigits(allVals, yFmt);
+  const series = rawSeries.map((s) => ({
+    ...s,
+    points: s.points.map((p) => {
+      if (p.r.metricId) return p;
+      const itemFmt = {
+        format: p.format ?? yFmt.format,
+        input_scale: p.input_scale ?? yFmt.input_scale,
+        unit: p.unit ?? yFmt.unit,
+        digits: p.digits ?? yFmt.digits,
+      };
+      const aligned = formatChartNumber(p.r.value, itemFmt, { minDigits });
+      return { ...p, r: { ...p.r, formatted: aligned.formatted } };
+    }),
+  }));
+
   const xLabels = [...new Set(series.flatMap((s) => s.points.map((p) => p.label)))];
   const xLabelIndexMap = new Map(xLabels.map((lbl, idx) => [lbl, idx]));
-  const yFmt = formatAxisFmt(chart);
+  const catFontPx = CHART_CRAFT_TOKENS.typographyPx.categoryLabel;
+  const valFontPx = CHART_CRAFT_TOKENS.typographyPx.valueLabel;
+  const tickFontPx = CHART_CRAFT_TOKENS.typographyPx.axisTick;
 
-  const allVals = series.flatMap((s) => s.points.map((p) => p.r.value));
   const yScale = computeAxisScale(allVals, {
     zeroBaseline: chart.zero_baseline,
     minOverride: chart.y_min ?? null,
@@ -2427,20 +3304,20 @@ function renderSmallMultipleLineChart(chart, resolveDatum, plainText) {
     label: `${chart.title}:y`,
   });
   const yTickLabels = yScale.ticks.map((v) => formatTickValue(v, yFmt));
-  const leftAxisW = Math.max(54, Math.min(92, Math.ceil(Math.max(...yTickLabels.map((t) => estimateTextWidth(t, 11.5))) + 14)));
+  const leftAxisW = Math.max(42, Math.min(76, Math.ceil(Math.max(...yTickLabels.map((t) => estimateTextWidth(t, tickFontPx))) + 12)));
 
-  const width = 820;
+  const width = CHART_SVG_WIDTH;
   const cols = series.length <= 2 ? series.length : (series.length === 4 ? 2 : 3);
   const rowsCount = Math.ceil(series.length / cols);
-  const colGap = 24;
-  const rowGap = 28;
-  const padRight = 16;
-  const topPad = 14;
-  const bottomPad = 12;
+  const colGap = cols === 3 ? 18 : 22;
+  const rowGap = 22;
+  const padRight = 10;
+  const topPad = 10;
+  const bottomPad = 10;
   const panelW = (width - leftAxisW - padRight - colGap * (cols - 1)) / cols;
-  const panelH = 158;
-  const headerH = 26;
-  const footH = 24;
+  const panelH = 134;
+  const headerH = 22;
+  const footH = 20;
   const innerH = panelH - headerH - footH;
   const height = topPad + rowsCount * panelH + (rowsCount - 1) * rowGap + bottomPad;
 
@@ -2452,18 +3329,19 @@ function renderSmallMultipleLineChart(chart, resolveDatum, plainText) {
     const plotTop = py0 + headerH;
     const plotBot = py0 + headerH + innerH;
 
-    const mapX = (lbl) => px0 + 6 + (panelW - 12) * (xLabels.length <= 1 ? 0.5 : (xLabelIndexMap.get(lbl) ?? -1) / (xLabels.length - 1));
+    const mapX = (lbl) => px0 + 5 + (panelW - 10) * (xLabels.length <= 1 ? 0.5 : (xLabelIndexMap.get(lbl) ?? -1) / (xLabels.length - 1));
     const mapY = (v) => plotTop + innerH * (1 - (v - yScale.min) / (yScale.max - yScale.min || 1));
 
-    const headerRule = `<line x1="${coord(px0)}" y1="${coord(py0)}" x2="${coord(px0 + panelW)}" y2="${coord(py0)}" style="stroke:${s.hi ? SWISS_PALETTE.accent : SWISS_PALETTE.ruleSubtle};stroke-width:${s.hi ? 2 : 1}"/>`;
+    const headerRule = `<line x1="${coord(px0)}" y1="${coord(py0)}" x2="${coord(px0 + panelW)}" y2="${coord(py0)}" style="stroke:${s.hi ? SWISS_PALETTE.accent : SWISS_PALETTE.ruleSubtle};stroke-width:${s.hi ? 1.8 : 1}"/>`;
     const lastPt = s.points.at(-1);
-    const titleSvg = `<text x="${coord(px0)}" y="${coord(py0 + 18)}" text-anchor="start" class="panel-title"${s.hi ? ' data-highlight="true"' : ''}>${esc(truncateText(s.label, panelW - 72, 12.5))}</text>`
-      + `<text x="${coord(px0 + panelW)}" y="${coord(py0 + 18)}" text-anchor="end" class="chart-value${s.hi ? ' is-accent' : ''}">${esc(lastPt.r.formatted)}</text>`;
+    const endValW = estimateTextWidth(lastPt.r.formatted, valFontPx);
+    const titleSvg = `<text x="${coord(px0)}" y="${coord(py0 + 15)}" text-anchor="start" class="panel-title"${s.hi ? ' data-highlight="true"' : ''}>${esc(truncateText(s.label, Math.max(54, panelW - endValW - 10), catFontPx))}</text>`
+      + `<text x="${coord(px0 + panelW)}" y="${coord(py0 + 15)}" text-anchor="end" class="chart-value${s.hi ? ' is-accent' : ''}">${esc(lastPt.r.formatted)}</text>`;
 
     const grid = yScale.ticks.map((v, ti) => {
       const gy = mapY(v);
       const tickTxt = col === 0
-        ? `<text x="${coord(px0 - 8)}" y="${coord(gy + 4)}" text-anchor="end" class="axis-label" style="font-size:11.5px">${esc(yTickLabels[ti])}</text>`
+        ? `<text x="${coord(px0 - 7)}" y="${coord(gy + 3.5)}" text-anchor="end" class="axis-label">${esc(yTickLabels[ti])}</text>`
         : '';
       return `<line x1="${coord(px0)}" y1="${coord(gy)}" x2="${coord(px0 + panelW)}" y2="${coord(gy)}" class="grid"/>${tickTxt}`;
     }).join('');
@@ -2476,14 +3354,14 @@ function renderSmallMultipleLineChart(chart, resolveDatum, plainText) {
 
     const ownPts = s.points.map((p) => `${coord(mapX(p.label))},${coord(mapY(p.r.value))}`).join(' ');
     const lineCls = s.hi ? 'line is-accent' : 'line';
-    const lineStyle = s.hi ? '' : ` style="stroke:${SWISS_PALETTE.inkSecondary};stroke-width:1.9"`;
+    const lineStyle = s.hi ? '' : ` style="stroke:${SWISS_PALETTE.inkSecondary};stroke-width:1.6"`;
     const ownLine = `<polyline points="${ownPts}" class="${lineCls}"${lineStyle}/>`
-      + `<circle cx="${coord(mapX(s.points[0].label))}" cy="${coord(mapY(s.points[0].r.value))}" r="2.8" class="line-dot"${s.hi ? ` style="stroke:${SWISS_PALETTE.accent}"` : ` style="stroke:${SWISS_PALETTE.inkSecondary}"`}/>`
-      + `<circle cx="${coord(mapX(lastPt.label))}" cy="${coord(mapY(lastPt.r.value))}" r="3.8" class="line-dot${s.hi ? ' is-highlight' : ''}"${s.hi ? '' : ` style="fill:${SWISS_PALETTE.inkSecondary};stroke:${SWISS_PALETTE.inkSecondary}"`}${metricAttrs(lastPt.r)}><title>${esc(s.label)} ${esc(lastPt.label)}: ${esc(lastPt.r.formatted)}</title></circle>`;
+      + `<circle cx="${coord(mapX(s.points[0].label))}" cy="${coord(mapY(s.points[0].r.value))}" r="2.4" class="line-dot"${s.hi ? ` style="stroke:${SWISS_PALETTE.accent}"` : ` style="stroke:${SWISS_PALETTE.inkSecondary}"`}/>`
+      + `<circle cx="${coord(mapX(lastPt.label))}" cy="${coord(mapY(lastPt.r.value))}" r="3.2" class="line-dot${s.hi ? ' is-highlight' : ''}"${s.hi ? '' : ` style="fill:${SWISS_PALETTE.inkSecondary};stroke:${SWISS_PALETTE.inkSecondary}"`}${metricAttrs(lastPt.r)}><title>${esc(s.label)} ${esc(lastPt.label)}: ${esc(lastPt.r.formatted)}</title></circle>`;
 
     const baseAxis = `<line x1="${coord(px0)}" y1="${coord(plotBot)}" x2="${coord(px0 + panelW)}" y2="${coord(plotBot)}" class="axis"/>`;
-    const xFoot = `<text x="${coord(px0 + 4)}" y="${coord(plotBot + 16)}" text-anchor="start" class="axis-label" style="font-size:11.5px">${esc(xLabels[0])}</text>`
-      + (xLabels.length > 1 ? `<text x="${coord(px0 + panelW - 4)}" y="${coord(plotBot + 16)}" text-anchor="end" class="axis-label" style="font-size:11.5px">${esc(xLabels.at(-1))}</text>` : '');
+    const xFoot = `<text x="${coord(px0 + 3)}" y="${coord(plotBot + 14)}" text-anchor="start" class="axis-label">${esc(xLabels[0])}</text>`
+      + (xLabels.length > 1 ? `<text x="${coord(px0 + panelW - 3)}" y="${coord(plotBot + 14)}" text-anchor="end" class="axis-label">${esc(xLabels.at(-1))}</text>` : '');
 
     return `<g class="small-multiple-panel">${headerRule}${titleSvg}${grid}${ghosts}${ownLine}${baseAxis}${xFoot}</g>`;
   }).join('');
@@ -2504,8 +3382,10 @@ function renderBubbleChart(chart, _resolveDatum, plainText, quadrant = false) {
   }));
   if (!data.length) throw new Error(`Chart ${chart.title} contains empty bubble data.`);
 
-  const width = 820;
-  const height = 420;
+  const width = CHART_SVG_WIDTH;
+  const height = 352;
+  const tickFontPx = CHART_CRAFT_TOKENS.typographyPx.axisTick;
+  const valFontPx = CHART_CRAFT_TOKENS.typographyPx.valueLabel;
   const xs = data.map((d) => d.x.value);
   const ys = data.map((d) => d.y.value);
   const sizes = data.map((d) => d.size.value);
@@ -2523,54 +3403,89 @@ function renderBubbleChart(chart, _resolveDatum, plainText, quadrant = false) {
     width,
     height,
     padRatio: 0.16,
-    top: 54,
-    right: 44,
-    minLeft: 70,
-    yTitleY: 24,
-    xBenchLabelY: 46,
+    top: 46,
+    right: 24,
+    minLeft: 52,
+    yTitleY: 16,
+    xBenchLabelY: 38,
+    tickFontSize: tickFontPx,
+    compact: true,
   });
   const { left, right, top, bottom, x, y, yGrid, xTicksSvg, benchSvg, yTitle, xTitle, xAxis } = plane;
-  const radius = (s) => 6 + 18 * Math.sqrt(Math.max(0, s) / maxSize);
+  const radius = (s) => 5.5 + 14.5 * Math.sqrt(Math.max(0, s) / maxSize);
 
-  // Bubble size legend neatly positioned in top-right header strip
+  // Bubble size legend neatly positioned in top-right header strip (guaranteed non-overlapping with yTitle)
   const midSize = (minSize + maxSize) / 2;
-  const legendSizes = minSize === maxSize ? [maxSize] : [minSize, midSize, maxSize];
   const sizeTitle = chart.size_label ?? '气泡大小';
-  let legCursor = width - right;
-  const sizeLegendParts = [];
-  for (let idx = legendSizes.length - 1; idx >= 0; idx -= 1) {
-    const sv = legendSizes[idx];
-    const sr = Math.max(4.5, Math.min(13, radius(sv) * 0.56));
-    const sTxt = formatTickValue(sv, sFmt);
-    const txtW = estimateTextWidth(sTxt, 11.5);
-    legCursor -= txtW;
-    sizeLegendParts.push(`<text x="${coord(legCursor)}" y="24" text-anchor="start" class="axis-label" style="font-size:11.5px">${esc(sTxt)}</text>`);
-    legCursor -= (sr * 2 + 5);
-    sizeLegendParts.push(`<circle cx="${coord(legCursor + sr)}" cy="20" r="${coord(sr)}" class="size-legend-circle"/>`);
-    legCursor -= 14;
+  const yTitleEnd = left + (chart.y_label ? estimateTextWidth(chart.y_label, valFontPx) : 0) + 18;
+  const buildSizeLegend = (legendSizes) => {
+    let legCursor = width - right;
+    const parts = [];
+    for (let idx = legendSizes.length - 1; idx >= 0; idx -= 1) {
+      const sv = legendSizes[idx];
+      const sr = Math.max(3.8, Math.min(9.5, radius(sv) * 0.48));
+      const sTxt = formatTickValue(sv, sFmt);
+      const txtW = estimateTextWidth(sTxt, tickFontPx);
+      legCursor -= txtW;
+      parts.push(`<text x="${coord(legCursor)}" y="16" text-anchor="start" class="axis-label">${esc(sTxt)}</text>`);
+      legCursor -= (sr * 2 + 4);
+      parts.push(`<circle cx="${coord(legCursor + sr)}" cy="12.5" r="${coord(sr)}" class="size-legend-circle"/>`);
+      legCursor -= 10;
+    }
+    const titleStartX = legCursor + 4 - estimateTextWidth(`${sizeTitle}：`, valFontPx);
+    parts.push(`<text x="${coord(legCursor + 4)}" y="16" text-anchor="end" class="legend-label">${esc(sizeTitle)}：</text>`);
+    return { svg: `<g class="size-legend">${parts.join('')}</g>`, startX: titleStartX };
+  };
+  let sizeLegend = buildSizeLegend(minSize === maxSize ? [maxSize] : [minSize, midSize, maxSize]);
+  if (minSize !== maxSize && sizeLegend.startX < yTitleEnd) {
+    sizeLegend = buildSizeLegend([minSize, maxSize]);
   }
-  sizeLegendParts.push(`<text x="${coord(legCursor + 6)}" y="24" text-anchor="end" class="legend-label">${esc(sizeTitle)}：</text>`);
-  const sizeLegendSvg = `<g class="size-legend">${sizeLegendParts.join('')}</g>`;
+  const sizeLegendSvg = sizeLegend.svg;
 
   let quadSvg = '';
+  const quadObstacles = [];
   if (quadrant) {
     const ql = Array.isArray(chart.quadrant_labels)
       ? { top_right: chart.quadrant_labels[0], top_left: chart.quadrant_labels[1], bottom_left: chart.quadrant_labels[2], bottom_right: chart.quadrant_labels[3] }
       : (chart.quadrant_labels ?? { top_right: '高 X · 高 Y', top_left: '低 X · 高 Y', bottom_left: '低 X · 低 Y', bottom_right: '高 X · 低 Y' });
-    quadSvg = [
-      `<text x="${coord(width - right - 6)}" y="${coord(top + 16)}" text-anchor="end" class="quadrant-label">${esc(ql.top_right ?? '第一象限')}</text>`,
-      `<text x="${coord(left + 8)}" y="${coord(top + 16)}" text-anchor="start" class="quadrant-label">${esc(ql.top_left ?? '第二象限')}</text>`,
-      `<text x="${coord(left + 8)}" y="${coord(height - bottom - 10)}" text-anchor="start" class="quadrant-label">${esc(ql.bottom_left ?? '第三象限')}</text>`,
-      `<text x="${coord(width - right - 6)}" y="${coord(height - bottom - 10)}" text-anchor="end" class="quadrant-label">${esc(ql.bottom_right ?? '第四象限')}</text>`,
-    ].join('');
+    const qItems = [
+      { x: width - right - 6, y: top + 14, anchor: 'end', text: ql.top_right ?? '第一象限' },
+      { x: left + 6, y: top + 14, anchor: 'start', text: ql.top_left ?? '第二象限' },
+      { x: left + 6, y: height - bottom - 8, anchor: 'start', text: ql.bottom_left ?? '第三象限' },
+      { x: width - right - 6, y: height - bottom - 8, anchor: 'end', text: ql.bottom_right ?? '第四象限' },
+    ];
+    quadSvg = qItems.map((q) => {
+      quadObstacles.push(makeTextBox(q.x, q.y, q.text, { anchor: q.anchor, fontSize: valFontPx, height: 13 }));
+      return `<text x="${coord(q.x)}" y="${coord(q.y)}" text-anchor="${q.anchor}" class="quadrant-label">${esc(q.text)}</text>`;
+    }).join('');
   }
 
-  const obstacles = data.map((d) => {
+  const avoidLines = [];
+  const benchObstacles = [];
+  if (Number.isFinite(xBench)) {
+    const bx = x(xBench);
+    avoidLines.push({ x1: bx, y1: top, x2: bx, y2: height - bottom });
+    if (chart.x_benchmark_label) {
+      const bw = estimateTextWidth(chart.x_benchmark_label, tickFontPx);
+      benchObstacles.push({ x1: bx - bw - 8, y1: top - 12, x2: bx + bw + 8, y2: top + 4 });
+    }
+  }
+  if (Number.isFinite(yBench)) {
+    const by = y(yBench);
+    avoidLines.push({ x1: left, y1: by, x2: width - right, y2: by });
+    if (chart.y_benchmark_label) {
+      const bw = estimateTextWidth(chart.y_benchmark_label, tickFontPx);
+      benchObstacles.push({ x1: width - right - bw - 8, y1: by - 14, x2: width - right, y2: by + 14 });
+    }
+  }
+
+  const bubbleObstacles = data.map((d) => {
     const cx = x(d.x.value);
     const cy = y(d.y.value);
     const rad = radius(d.size.value);
     return { x1: cx - rad, y1: cy - rad, x2: cx + rad, y2: cy + rad };
   });
+  const obstacles = [...bubbleObstacles, ...quadObstacles, ...benchObstacles];
 
   const labelTargets = [];
   data.forEach((d, i) => {
@@ -2583,16 +3498,16 @@ function renderBubbleChart(chart, _resolveDatum, plainText, quadrant = false) {
         text: d.label,
         hi,
         priority: hi ? 10 : 1,
-        _obstacle: obstacles[i],
+        _obstacle: bubbleObstacles[i],
       });
     }
   });
   const placedLabels = place2DLabels(labelTargets, obstacles, {
-    left: left + 6,
-    right: width - right - 6,
-    top: top + (quadrant ? 24 : 6),
-    bottom: height - bottom - (quadrant ? 22 : 6),
-  });
+    left: left + 4,
+    right: width - right - 4,
+    top: top + (quadrant ? 22 : 4),
+    bottom: height - bottom - (quadrant ? 20 : 4),
+  }, { fontSize: valFontPx, avoidLines });
 
   // Draw larger bubbles behind smaller ones so small bubbles stay clickable/visible
   const drawOrder = data.map((d, i) => ({ d, i, rad: radius(d.size.value) })).sort((a, b) => b.rad - a.rad);
@@ -2602,9 +3517,21 @@ function renderBubbleChart(chart, _resolveDatum, plainText, quadrant = false) {
   }).join('');
 
   const labelsSvg = placedLabels.map((p) => {
-    const leader = p.needsLeader
-      ? `<line x1="${coord(p.cx)}" y1="${coord(p.cy)}" x2="${coord(p.lx)}" y2="${coord(p.ly - 4)}" class="leader-line"/>`
-      : '';
+    let leader = '';
+    if (p.needsLeader) {
+      const edgeX = Math.max(p.box.x1, Math.min(p.box.x2, p.cx));
+      const edgeY = Math.max(p.box.y1, Math.min(p.box.y2, p.cy));
+      const dx = edgeX - p.cx;
+      const dy = edgeY - p.cy;
+      const len = Math.hypot(dx, dy) || 1;
+      const startX = p.cx + (dx / len) * (p.r + 2);
+      const startY = p.cy + (dy / len) * (p.r + 2);
+      const endX = edgeX - (dx / len) * 2;
+      const endY = edgeY - (dy / len) * 2;
+      if (Math.hypot(endX - startX, endY - startY) >= 4) {
+        leader = `<line x1="${coord(startX)}" y1="${coord(startY)}" x2="${coord(endX)}" y2="${coord(endY)}" class="leader-line"/>`;
+      }
+    }
     return `${leader}<text x="${coord(p.lx)}" y="${coord(p.ly)}" text-anchor="${p.anchor}" class="${p.hi ? 'chart-value is-accent' : 'chart-label chart-label-overlay'}">${esc(p.text)}</text>`;
   }).join('');
 
@@ -2627,11 +3554,7 @@ function renderWaterfallChart(chart, resolveDatum, plainText) {
     const k = s.kind;
     let startY;
     let endY;
-    if (k === 'start') {
-      startY = 0;
-      endY = s.r.value;
-      running = endY;
-    } else if (k === 'total' || k === 'subtotal') {
+    if (k === 'start' || k === 'total' || k === 'subtotal') {
       startY = 0;
       endY = s.r.value;
       running = endY;
@@ -2641,33 +3564,40 @@ function renderWaterfallChart(chart, resolveDatum, plainText) {
       running = endY;
     }
     const isTotal = k === 'start' || k === 'total' || k === 'subtotal';
-    const displayFmt = formatChartNumber(s.r.value, s, { signed: !isTotal }).formatted;
+    const itemFmt = {
+      format: s.format ?? fmt.format,
+      input_scale: s.input_scale ?? fmt.input_scale,
+      unit: s.unit ?? fmt.unit,
+      digits: s.digits ?? fmt.digits,
+    };
+    const displayFmt = formatChartNumber(s.r.value, itemFmt, { signed: !isTotal }).formatted;
     return { ...s, i, startY, endY, isTotal, displayFmt };
   });
 
-  const width = 820;
-  const height = 376;
+  const width = CHART_SVG_WIDTH;
+  const height = 298;
+  const tickFontPx = CHART_CRAFT_TOKENS.typographyPx.axisTick;
   const allVals = steps.flatMap((s) => [0, s.startY, s.endY]);
   const yScale = computeAxisScale(allVals, {
     zeroBaseline: true,
     minOverride: chart.y_min ?? null,
     maxOverride: chart.y_max ?? null,
-    padRatio: 0.14,
+    padRatio: 0.16,
     targetTicks: 5,
     label: `${chart.title}:y`,
   });
 
   const yTickLabels = yScale.ticks.map((v) => formatTickValue(v, fmt));
-  const left = Math.max(72, Math.min(130, Math.ceil(Math.max(...yTickLabels.map((t) => estimateTextWidth(t, 12))) + 20)));
-  const right = 28;
+  const left = Math.max(54, Math.min(106, Math.ceil(Math.max(...yTickLabels.map((t) => estimateTextWidth(t, tickFontPx))) + 14)));
+  const right = 16;
   const legend = renderWrappingLegend([
     { label: '期初 / 合计', cls: 'bar is-total' },
-    { label: '正向贡献', cls: 'bar is-highlight' },
+    { label: '正向贡献', cls: 'bar is-highlight is-waterfall-pos' },
     { label: '负向损耗', cls: 'bar is-negative' },
-  ], { xStart: left, xEnd: width - right, yStart: 18 });
+  ], { xStart: left, xEnd: width - right, yStart: 14, compact: true });
 
-  const top = legend.bottomY + (chart.y_label ? 24 : 12);
-  const bottom = 64;
+  const top = legend.bottomY + (chart.y_label ? 20 : 10);
+  const bottom = 48;
   const plotW = width - left - right;
   const plotH = height - top - bottom;
   const y = (v) => top + plotH * (1 - (v - yScale.min) / (yScale.max - yScale.min || 1));
@@ -2679,10 +3609,12 @@ function renderWaterfallChart(chart, resolveDatum, plainText) {
     width,
     y,
     zeroAxis: true,
+    tickGap: 7,
+    baselineOffset: 3.5,
   });
 
   const slotW = plotW / steps.length;
-  const barW = Math.min(54, Math.max(22, slotW * 0.56));
+  const barW = Math.min(44, Math.max(18, slotW * 0.60));
 
   const connectors = steps.slice(0, -1).map((s, i) => {
     const cx1 = left + (i + 0.5) * slotW + barW / 2;
@@ -2699,24 +3631,25 @@ function renderWaterfallChart(chart, resolveDatum, plainText) {
     const bh = Math.max(3, yBot - yTop);
     const barCls = s.isTotal
       ? 'bar is-total'
-      : (s.r.value >= 0 ? 'bar is-highlight' : 'bar is-negative');
+      : (s.r.value >= 0 ? 'bar is-highlight is-waterfall-pos' : 'bar is-negative');
     const valCls = s.isTotal
       ? 'chart-value'
       : (s.r.value >= 0 ? 'chart-value is-strong' : 'chart-value is-negative');
     const labelAbove = s.isTotal ? s.endY >= 0 : s.r.value >= 0;
-    const labelY = labelAbove ? Math.max(top + 12, yTop - 8) : Math.min(height - bottom - 6, yBot + 16);
-    const wrappedX = wrapLabelLines(s.label, Math.max(58, slotW - 6), 11.5, 2);
-    const xLbl = renderMultilineText(wrappedX, cx, height - bottom + (wrappedX.length > 1 ? 22 : 16), {
+    const labelY = labelAbove ? Math.max(top + 10, yTop - 6) : Math.min(height - bottom - 5, yBot + 13);
+    const wrappedX = wrapLabelLines(s.label, Math.max(48, slotW - 6), tickFontPx, 2);
+    const xLbl = renderMultilineText(wrappedX, cx, height - bottom + (wrappedX.length > 1 ? 18 : 14), {
       anchor: 'middle',
       cls: 'axis-label',
-      lineHeight: 14,
+      lineHeight: 12.5,
+      baselineOffset: 3.5,
     });
     return `<rect x="${coord(bx)}" y="${coord(yTop)}" width="${coord(barW)}" height="${coord(bh)}" class="${barCls}"${metricAttrs(s.r)}><title>${esc(s.label)}: ${esc(s.displayFmt)}</title></rect>`
       + `<text x="${coord(cx)}" y="${coord(labelY)}" text-anchor="middle" class="${valCls}">${esc(s.displayFmt)}</text>`
       + xLbl;
   }).join('');
 
-  const yTitle = chart.y_label ? `<text x="${coord(left)}" y="${coord(top - 12)}" text-anchor="start" class="axis-title">${esc(chart.y_label)}</text>` : '';
+  const yTitle = chart.y_label ? `<text x="${coord(left)}" y="${coord(top - 10)}" text-anchor="start" class="axis-title">${esc(chart.y_label)}</text>` : '';
   const zeroAxis = `<line x1="${coord(left)}" y1="${coord(zeroY)}" x2="${coord(width - right)}" y2="${coord(zeroY)}" class="axis"/>`;
 
   return wrapChartSvg(width, height, chart, plainText, `${legend.svg}${yGrid}${yTitle}${connectors}${bars}${zeroAxis}`);
@@ -2724,26 +3657,30 @@ function renderWaterfallChart(chart, resolveDatum, plainText) {
 
 function renderFunnelChart(chart, resolveDatum, plainText) {
   const { stages: steps, maxBarVal, worstStepIdx } = deriveFunnelStages(chart, resolveDatum);
-  const width = 820;
-  const { left, wrapped } = computeLeftMargin(steps.map((d) => d.label), 186, 96, 206);
+  const width = CHART_SVG_WIDTH;
+  const catFontPx = CHART_CRAFT_TOKENS.typographyPx.categoryLabel;
+  const valFontPx = CHART_CRAFT_TOKENS.typographyPx.valueLabel;
+  const tickFontPx = CHART_CRAFT_TOKENS.typographyPx.axisTick;
+  const { left, wrapped } = computeLeftMargin(steps.map((d) => d.label), 136, 74, 152, catFontPx);
 
-  const railW = 204;
+  const maxStepW = Math.max(120, ...steps.filter((_, i) => i > 0).map((s) => estimateTextWidth(s.stepText, tickFontPx)));
+  const railW = Math.max(150, Math.min(182, Math.ceil(maxStepW + 18)));
   const rightRailX = width - railW;
-  const maxValW = Math.max(96, ...steps.map((s) => estimateTextWidth(s.valText, 12)));
-  const maxBarW = Math.max(140, rightRailX - left - maxValW - 28);
+  const maxValW = Math.max(76, ...steps.map((s) => estimateTextWidth(s.valText, valFontPx)));
+  const maxBarW = Math.max(120, rightRailX - left - maxValW - 18);
 
-  const top = 30;
-  const bottom = 22;
-  const barH = 30;
-  const gapH = 22;
+  const top = 28;
+  const bottom = 16;
+  const barH = 24;
+  const gapH = 18;
   const rowStride = barH + gapH;
-  const height = Math.max(210, top + steps.length * barH + Math.max(0, steps.length - 1) * gapH + bottom);
+  const height = Math.max(166, top + steps.length * barH + Math.max(0, steps.length - 1) * gapH + bottom);
 
-  const barW = (val) => Math.max(6, (maxBarW * val) / maxBarVal);
+  const barW = (val) => Math.max(5, (maxBarW * val) / maxBarVal);
 
   // Header labels
-  const headers = `<text x="${coord(left)}" y="16" text-anchor="start" class="axis-title">阶段留存规模（占首阶段比例）</text>`
-    + `<text x="${coord(rightRailX + 10)}" y="16" text-anchor="start" class="axis-title">环节转化 / 流失</text>`;
+  const headers = `<text x="${coord(left)}" y="14" text-anchor="start" class="axis-title">阶段留存规模（占首阶段比例）</text>`
+    + `<text x="${coord(rightRailX + 8)}" y="14" text-anchor="start" class="axis-title">环节转化 / 流失</text>`;
 
   // Subtle tapering trapezoid flow connectors between consecutive stages
   const flows = steps.slice(0, -1).map((s, i) => {
@@ -2767,12 +3704,13 @@ function renderFunnelChart(chart, resolveDatum, plainText) {
     const hi = s.highlight === true || chart.highlight === s.label;
     const fill = hi ? SWISS_PALETTE.accent : stageShades[Math.min(i, stageShades.length - 1)];
     const valCls = hi ? 'chart-value is-accent' : 'chart-value';
+    const stepDisplay = i > 0 ? truncateText(s.stepText, railW - 14, tickFontPx) : '';
     const stepCallout = i > 0
-      ? `<text x="${coord(rightRailX + 10)}" y="${coord(yTop - gapH / 2 + 4)}" text-anchor="start" class="${i === worstStepIdx ? 'chart-value is-negative' : 'axis-label'}" style="font-size:11.5px">${esc(s.stepText)}</text>`
+      ? `<text x="${coord(rightRailX + 8)}" y="${coord(yTop - gapH / 2 + 3.5)}" text-anchor="start" class="${i === worstStepIdx ? 'chart-value is-negative' : 'axis-label'}"${i === worstStepIdx ? ' style="font-size:10px"' : ''}>${esc(stepDisplay)}</text>`
       : '';
-    return renderMultilineText(wrapped[i], left - 12, yMid)
+    return renderMultilineText(wrapped[i], left - 10, yMid, { cls: 'chart-label', extraAttrs: hi ? ' data-focus="true"' : '', lineHeight: 13, baselineOffset: 3.5 })
       + `<rect x="${coord(left)}" y="${coord(yTop)}" width="${coord(w)}" height="${barH}" style="fill:${fill}"${metricAttrs(s.r)}><title>${esc(s.label)}: ${esc(s.valText)}</title></rect>`
-      + `<text x="${coord(left + w + 10)}" y="${coord(yMid + 4.5)}" text-anchor="start" class="${valCls}">${esc(s.valText)}</text>`
+      + `<text x="${coord(left + w + 7)}" y="${coord(yMid + 3.5)}" text-anchor="start" class="${valCls}">${esc(s.valText)}</text>`
       + stepCallout;
   }).join('');
 
@@ -2785,15 +3723,26 @@ function renderComboBarLineChart(chart, _resolveDatum, plainText) {
   const barLabel = chart.bar_label ?? '规模（左轴）';
   const lineLabel = chart.line_label ?? '效率（右轴）';
 
-  const data = chart.data.map((d) => ({
+  const rawData = chart.data.map((d) => ({
     ...d,
-    bar: formatChartNumber(Number(d.bar ?? d.bar_value ?? d.value), barFmt),
-    line: formatChartNumber(Number(d.line ?? d.line_value), lineFmt),
+    barNum: Number(d.bar ?? d.bar_value ?? d.value),
+    lineNum: Number(d.line ?? d.line_value),
   }));
-  if (!data.length) throw new Error(`Chart ${chart.title} contains empty combo-bar-line data.`);
+  if (!rawData.length || rawData.some((d) => !Number.isFinite(d.barNum) || !Number.isFinite(d.lineNum))) {
+    throw new Error(`Chart ${chart.title} contains empty or non-finite combo-bar-line data.`);
+  }
+  const barMinDigits = inferAlignedMinDigits(rawData.map((d) => d.barNum), barFmt);
+  const lineMinDigits = inferAlignedMinDigits(rawData.map((d) => d.lineNum), lineFmt);
+  const data = rawData.map((d) => ({
+    ...d,
+    bar: formatChartNumber(d.barNum, barFmt, { minDigits: barMinDigits }),
+    line: formatChartNumber(d.lineNum, lineFmt, { minDigits: lineMinDigits }),
+  }));
 
-  const width = 820;
-  const height = 376;
+  const width = CHART_SVG_WIDTH;
+  const height = 306;
+  const tickFontPx = CHART_CRAFT_TOKENS.typographyPx.axisTick;
+  const valFontPx = CHART_CRAFT_TOKENS.typographyPx.valueLabel;
   const barHasNeg = data.some((d) => d.bar.value < 0);
 
   const barScale = computeAxisScale(data.map((d) => d.bar.value), {
@@ -2808,28 +3757,28 @@ function renderComboBarLineChart(chart, _resolveDatum, plainText) {
     zeroBaseline: chart.line_zero_baseline ?? chart.zero_baseline,
     minOverride: chart.line_min ?? null,
     maxOverride: chart.line_max ?? null,
-    padRatio: 0.18,
+    padRatio: 0.2,
     targetTicks: 5,
     label: `${chart.title}:line`,
   });
 
   const leftTickLabels = barScale.ticks.map((v) => formatTickValue(v, barFmt));
   const rightTickLabels = lineScale.ticks.map((v) => formatTickValue(v, lineFmt));
-  const left = Math.max(66, Math.min(118, Math.ceil(Math.max(...leftTickLabels.map((t) => estimateTextWidth(t, 12))) + 18)));
-  const right = Math.max(66, Math.min(118, Math.ceil(Math.max(...rightTickLabels.map((t) => estimateTextWidth(t, 12))) + 18)));
+  const left = Math.max(48, Math.min(96, Math.ceil(Math.max(...leftTickLabels.map((t) => estimateTextWidth(t, tickFontPx))) + 14)));
+  const right = Math.max(48, Math.min(96, Math.ceil(Math.max(...rightTickLabels.map((t) => estimateTextWidth(t, tickFontPx))) + 14)));
 
   const legend = renderWrappingLegend([
     { label: `${barLabel}（左轴）`, cls: 'bar', fill: SWISS_PALETTE.comboBarNeutral },
     { label: `${lineLabel}（右轴）`, cls: 'line', kind: 'line' },
-  ], { xStart: left, xEnd: width - right, yStart: 18 });
+  ], { xStart: left, xEnd: width - right, yStart: 14, compact: true });
 
-  const top = legend.bottomY + 24;
-  const bottom = 52;
+  const top = legend.bottomY + 20;
+  const bottom = 44;
   const plotW = width - left - right;
   const plotH = height - top - bottom;
 
   const slotW = plotW / data.length;
-  const barW = Math.min(48, Math.max(16, slotW * 0.52));
+  const barW = Math.min(40, Math.max(14, slotW * 0.54));
   const xCenter = (i) => left + (i + 0.5) * slotW;
   const yBar = (v) => top + plotH * (1 - (v - barScale.min) / (barScale.max - barScale.min || 1));
   const yLine = (v) => top + plotH * (1 - (v - lineScale.min) / (lineScale.max - lineScale.min || 1));
@@ -2842,15 +3791,24 @@ function renderComboBarLineChart(chart, _resolveDatum, plainText) {
     width,
     y: yBar,
     zeroAxis: true,
+    tickGap: 7,
+    baselineOffset: 3.5,
   });
 
   const rightAxis = `<line x1="${coord(width - right)}" y1="${coord(top)}" x2="${coord(width - right)}" y2="${coord(base)}" class="grid"/>`
     + lineScale.ticks.map((v, i) => (
-      `<text x="${coord(width - right + 10)}" y="${coord(yLine(v) + 4)}" text-anchor="start" class="axis-label axis-label-right">${esc(rightTickLabels[i])}</text>`
+      `<text x="${coord(width - right + 7)}" y="${coord(yLine(v) + 3.5)}" text-anchor="start" class="axis-label axis-label-right">${esc(rightTickLabels[i])}</text>`
     )).join('');
 
-  const axisTitles = `<text x="${coord(left)}" y="${coord(top - 12)}" text-anchor="start" class="axis-title">${esc(barLabel)}</text>`
-    + `<text x="${coord(width - right)}" y="${coord(top - 12)}" text-anchor="end" class="axis-title axis-title-right">${esc(lineLabel)}</text>`;
+  const axisTitles = `<text x="${coord(left)}" y="${coord(top - 10)}" text-anchor="start" class="axis-title">${esc(barLabel)}</text>`
+    + `<text x="${coord(width - right)}" y="${coord(top - 10)}" text-anchor="end" class="axis-title axis-title-right">${esc(lineLabel)}</text>`;
+
+  const lineSegments = data.slice(0, -1).map((d, i) => ({
+    x1: xCenter(i),
+    y1: yLine(d.line.value),
+    x2: xCenter(i + 1),
+    y2: yLine(data[i + 1].line.value),
+  }));
 
   const placedBarTextY = Array(data.length).fill(null);
   const barGeom = Array(data.length);
@@ -2862,26 +3820,29 @@ function renderComboBarLineChart(chart, _resolveDatum, plainText) {
     const rectY = v >= 0 ? Math.min(vY, zeroY) : zeroY;
     const rectH = Math.max(2, Math.abs(vY - zeroY));
     const hi = d.highlight === true || chart.highlight === d.label;
-    const isDarkBar = v < 0;
+    const isDarkBar = v < 0 && hi;
     barGeom[i] = { rectY, rectH, isDarkBar };
-    const barFill = isDarkBar
-      ? (hi ? SWISS_PALETTE.accent : SWISS_PALETTE.barContrast)
+    const barFill = v < 0
+      ? (hi ? SWISS_PALETTE.accent : SWISS_PALETTE.accentLight)
       : (hi ? SWISS_PALETTE.comboBarHighlight : SWISS_PALETTE.comboBarNeutral);
     const barTextColor = isDarkBar ? SWISS_PALETTE.surface : SWISS_PALETTE.ink;
     const lineY = yLine(d.line.value);
+    const dotClearBox = { x1: cx - 7, y1: lineY - 7, x2: cx + 7, y2: lineY + 7 };
     let barValInside = '';
-    if (rectH >= 24 && barW >= estimateTextWidth(d.bar.formatted, 11.5) + 6) {
+    if (rectH >= 20 && barW >= estimateTextWidth(d.bar.formatted, tickFontPx) + 6) {
       const candidates = v >= 0
-        ? [zeroY - 8, rectY + 15]
-        : [rectY + rectH - 6, zeroY + 15];
-      const chosenY = candidates.find((candY) => (
-        candY >= rectY + 12
-        && candY <= rectY + rectH - 4
-        && Math.abs(candY - lineY) >= 24
-      ));
+        ? [zeroY - 6, rectY + 13]
+        : [rectY + rectH - 5, zeroY + 13];
+      const chosenY = candidates.find((candY) => {
+        if (candY < rectY + 11 || candY > rectY + rectH - 3) return false;
+        const txtBox = makeTextBox(cx, candY, d.bar.formatted, { anchor: 'middle', fontSize: tickFontPx, height: 11 });
+        if (boxesOverlap(txtBox, dotClearBox, 1)) return false;
+        if (lineSegments.some((seg) => segmentIntersectsBox(seg.x1, seg.y1, seg.x2, seg.y2, txtBox, 1.5))) return false;
+        return true;
+      });
       if (chosenY != null) {
         placedBarTextY[i] = chosenY;
-        barValInside = `<text x="${coord(cx)}" y="${coord(chosenY)}" text-anchor="middle" style="font-size:11.5px;font-weight:600;fill:${barTextColor}">${esc(d.bar.formatted)}</text>`;
+        barValInside = `<text x="${coord(cx)}" y="${coord(chosenY)}" text-anchor="middle" style="font-size:10px;font-weight:550;fill:${barTextColor}">${esc(d.bar.formatted)}</text>`;
       }
     }
     return `<rect x="${coord(bx)}" y="${coord(rectY)}" width="${coord(barW)}" height="${coord(rectH)}" class="bar" style="fill:${barFill}"><title>${esc(d.label)} ${esc(barLabel)}: ${esc(d.bar.formatted)}</title></rect>${barValInside}`;
@@ -2889,36 +3850,55 @@ function renderComboBarLineChart(chart, _resolveDatum, plainText) {
 
   const polyPts = data.map((d, i) => `${coord(xCenter(i))},${coord(yLine(d.line.value))}`).join(' ');
   const showAllLineLabels = data.length <= 8;
+  const placedLineBoxes = [];
   const lineDots = data.map((d, i) => {
     const cx = xCenter(i);
     const cy = yLine(d.line.value);
     const hi = d.highlight === true || chart.highlight === d.label;
     const showLbl = showAllLineLabels || hi || i === 0 || i === data.length - 1;
-    let ly = cy - 11 >= top + 12 ? cy - 11 : cy + 18;
-    if (placedBarTextY[i] != null && Math.abs(ly - placedBarTextY[i]) < 16) {
-      ly = ly < cy ? Math.min(base - 4, cy + 18) : Math.max(top + 12, cy - 12);
+    const isValley = i > 0 && i < data.length - 1
+      && data[i - 1].line.value > d.line.value
+      && data[i + 1].line.value > d.line.value;
+    let ly;
+    if (isValley && cy + 16 <= base - 4 && (placedBarTextY[i] == null || Math.abs((cy + 16) - placedBarTextY[i]) >= 15)) {
+      ly = cy + 16;
+    } else {
+      ly = cy - 9 >= top + 11 ? cy - 9 : cy + 16;
+    }
+    if (placedBarTextY[i] != null && Math.abs(ly - placedBarTextY[i]) < 15) {
+      ly = ly < cy ? Math.min(base - 4, cy + 16) : Math.max(top + 11, cy - 10);
     }
     const bg = barGeom[i];
-    const overlapsDarkBar = (candY) => bg.isDarkBar && (candY - 11 < bg.rectY + bg.rectH + 2) && (candY + 2 > bg.rectY - 2);
+    const overlapsDarkBar = (candY) => bg.isDarkBar && (candY - 10 < bg.rectY + bg.rectH + 2) && (candY + 2 > bg.rectY - 2);
     let labelStyle = '';
     if (overlapsDarkBar(ly)) {
-      const belowBar = bg.rectY + bg.rectH + 15;
-      const aboveBar = bg.rectY - 8;
-      if (belowBar <= base - 2 && (placedBarTextY[i] == null || Math.abs(belowBar - placedBarTextY[i]) >= 16)) {
+      const belowBar = bg.rectY + bg.rectH + 13;
+      const aboveBar = bg.rectY - 7;
+      if (belowBar <= base - 2 && (placedBarTextY[i] == null || Math.abs(belowBar - placedBarTextY[i]) >= 15)) {
         ly = belowBar;
-      } else if (aboveBar >= top + 12 && (placedBarTextY[i] == null || Math.abs(aboveBar - placedBarTextY[i]) >= 16)) {
+      } else if (aboveBar >= top + 11 && (placedBarTextY[i] == null || Math.abs(aboveBar - placedBarTextY[i]) >= 15)) {
         ly = aboveBar;
       } else {
         labelStyle = ` style="fill:${SWISS_PALETTE.surface}"`;
       }
     }
-    return `<circle cx="${coord(cx)}" cy="${coord(cy)}" r="${hi ? 5.2 : 4}" class="line-dot${hi ? ' is-highlight' : ''}"><title>${esc(d.label)} ${esc(lineLabel)}: ${esc(d.line.formatted)}</title></circle>`
+    if (showLbl) {
+      const box = makeTextBox(cx, ly, d.line.formatted, { anchor: 'middle', fontSize: valFontPx, height: 13 });
+      if (placedLineBoxes.some((pb) => boxesOverlap(box, pb, 2))) {
+        const altY = ly < cy ? Math.min(base - 4, cy + 16) : Math.max(top + 11, cy - 10);
+        if (placedBarTextY[i] == null || Math.abs(altY - placedBarTextY[i]) >= 15) {
+          ly = altY;
+        }
+      }
+      placedLineBoxes.push(makeTextBox(cx, ly, d.line.formatted, { anchor: 'middle', fontSize: valFontPx, height: 13 }));
+    }
+    return `<circle cx="${coord(cx)}" cy="${coord(cy)}" r="${hi ? 4.4 : 3.2}" class="line-dot${hi ? ' is-highlight' : ''}"><title>${esc(d.label)} ${esc(lineLabel)}: ${esc(d.line.formatted)}</title></circle>`
       + (showLbl ? `<text x="${coord(cx)}" y="${coord(ly)}" text-anchor="middle" class="chart-value${hi ? ' is-accent' : ''}"${labelStyle}>${esc(d.line.formatted)}</text>` : '');
   }).join('');
 
   const xLabels = data.map((d, i) => {
-    const wrappedX = wrapLabelLines(d.label, Math.max(46, slotW - 4), 12, 2);
-    return renderMultilineText(wrappedX, xCenter(i), base + (wrappedX.length > 1 ? 22 : 16), { anchor: 'middle', cls: 'axis-label', lineHeight: 14 });
+    const wrappedX = wrapLabelLines(d.label, Math.max(40, slotW - 4), tickFontPx, 2);
+    return renderMultilineText(wrappedX, xCenter(i), base + (wrappedX.length > 1 ? 18 : 14), { anchor: 'middle', cls: 'axis-label', lineHeight: 12.5, baselineOffset: 3.5 });
   }).join('');
 
   const zeroAxis = `<line x1="${coord(left)}" y1="${coord(zeroY)}" x2="${coord(width - right)}" y2="${coord(zeroY)}" class="axis"/>`;
@@ -2931,28 +3911,55 @@ function renderComboBarLineChart(chart, _resolveDatum, plainText) {
 
 function renderGroupedBarChart(chart, resolveDatum, plainText) {
   const fmt = formatAxisFmt(chart);
-  const groups = chart.data.map((d) => ({
+  const rawGroups = chart.data.map((d) => ({
     label: d.label,
+    sub: d.sub ?? null,
     items: (d.values ?? d.bars ?? d.segments ?? []).map((s) => ({
+      raw: s,
       series: String(s.series ?? s.label ?? ''),
       r: resolveDatum(s),
       highlight: s.highlight === true,
     })),
   }));
-  if (!groups.length || groups.some((g) => !g.items.length || g.items.some((s) => !Number.isFinite(s.r.value)))) {
+  if (!rawGroups.length || rawGroups.some((g) => !g.items.length || g.items.some((s) => !Number.isFinite(s.r.value)))) {
     throw new Error(`Chart ${chart.title} contains invalid grouped-bar data.`);
   }
 
+  const allValsFlat = rawGroups.flatMap((g) => g.items.map((s) => s.r.value));
+  const hasNeg = allValsFlat.some((v) => v < 0);
+  const minDigits = inferAlignedMinDigits(allValsFlat, fmt);
+  const groups = rawGroups.map((g) => ({
+    ...g,
+    items: g.items.map((it) => {
+      if (it.r.metricId) return it;
+      const itemFmt = {
+        format: it.raw.format ?? fmt.format,
+        input_scale: it.raw.input_scale ?? fmt.input_scale,
+        unit: it.raw.unit ?? fmt.unit,
+        digits: it.raw.digits ?? fmt.digits,
+      };
+      const aligned = formatChartNumber(it.r.value, itemFmt, { minDigits });
+      return { ...it, r: { ...it.r, formatted: aligned.formatted } };
+    }),
+  }));
+
   const seriesNames = [...new Set(groups.flatMap((g) => g.items.map((s) => s.series)))];
   const hiSeries = chart.highlight_series ?? seriesNames[0];
-  const nonHiPal = SWISS_PALETTE.groupedNonHighlight;
+  const nonHiPal = SWISS_PALETTE.groupedNonHighlight; // ['#D6D6CE', '#8D8D86', '#BDBDB5', '#E6E6DE']
   const nonHiIndexMap = new Map(seriesNames.filter((n) => n !== hiSeries).map((n, idx) => [n, idx]));
   const nonHiColorMap = new Map(seriesNames.filter((n) => n !== hiSeries).map((name) => {
     const idx = nonHiIndexMap.get(name) ?? 0;
     return [name, nonHiPal[Math.min(Math.max(0, idx), nonHiPal.length - 1)]];
   }));
+  // Mode 1: all-positive uses groupedSeries ['#D6D6CE', '#8D8D86', '#AE3A28'];
+  // when negative values exist, vermilion (#AE3A28 / #DFB6AE) is reserved strictly for negatives!
   const seriesColor = (name, val = 1) => {
-    if (name === hiSeries) return val < 0 ? SWISS_PALETTE.accent : SWISS_PALETTE.ink;
+    if (hasNeg) {
+      if (val < 0) return name === hiSeries ? SWISS_PALETTE.accent : SWISS_PALETTE.accentLight;
+      if (name === hiSeries) return SWISS_PALETTE.inkDeep;
+      return nonHiColorMap.get(name) ?? nonHiPal[nonHiPal.length - 1];
+    }
+    if (name === hiSeries) return SWISS_PALETTE.accent;
     return nonHiColorMap.get(name) ?? nonHiPal[nonHiPal.length - 1];
   };
   const groupItemMaps = groups.map((g) => {
@@ -2963,24 +3970,25 @@ function renderGroupedBarChart(chart, resolveDatum, plainText) {
     return map;
   });
 
-  const width = 820;
+  const width = CHART_SVG_WIDTH;
+  const catFontPx = CHART_CRAFT_TOKENS.typographyPx.categoryLabel;
+  const valFontPx = CHART_CRAFT_TOKENS.typographyPx.valueLabel;
+  const tickFontPx = CHART_CRAFT_TOKENS.typographyPx.axisTick;
   const horizontal = chart.orientation === 'horizontal';
 
   if (horizontal) {
-    const { left: labelColW, wrapped } = computeLeftMargin(groups.map((g) => g.label));
+    const { left: labelColW, wrapped } = computeLeftMargin(groups.map((g) => g.label), 148, 72, 168, catFontPx);
     const allItems = groups.flatMap((g) => g.items);
-    const allVals = allItems.map((s) => s.r.value);
     const negLabels = allItems.filter((s) => s.r.value < 0).map((s) => s.r.formatted);
     const posLabels = allItems.filter((s) => s.r.value >= 0).map((s) => s.r.formatted);
-    const hasNeg = negLabels.length > 0;
-    const negReserve = computeNegativeLeftReserve(negLabels, 11.5, 18);
+    const negReserve = computeNegativeLeftReserve(negLabels, valFontPx, 16);
     const plotLeft = labelColW + negReserve;
     const maxPosW = posLabels.length
-      ? Math.max(46, ...posLabels.map((s) => estimateTextWidth(s, 11.5)))
-      : 28;
-    const right = Math.max(hasNeg ? 40 : 66, Math.ceil(maxPosW + 18));
+      ? Math.max(42, ...posLabels.map((s) => estimateTextWidth(s, valFontPx)))
+      : 26;
+    const right = Math.max(hasNeg ? 36 : 54, Math.ceil(maxPosW + 16));
 
-    const scale = computeAxisScale(allVals, {
+    const scale = computeAxisScale(allValsFlat, {
       zeroBaseline: true,
       minOverride: chart.x_min ?? null,
       maxOverride: chart.x_max ?? null,
@@ -2989,18 +3997,18 @@ function renderGroupedBarChart(chart, resolveDatum, plainText) {
     });
     const legend = renderWrappingLegend(
       seriesNames.map((name) => ({ label: name, cls: 'bar', fill: seriesColor(name, 1) })),
-      { xStart: labelColW, xEnd: width - 16, yStart: 18 },
+      { xStart: labelColW, xEnd: width - 12, yStart: 14, compact: true },
     );
-    const top = legend.bottomY + 8;
+    const top = legend.bottomY + 6;
     const showBottomTicks = hasNeg || chart.x_min != null || chart.x_max != null;
-    const bottom = showBottomTicks ? 30 : 22;
-    const subBarH = 16;
-    const subGap = 4;
+    const bottom = showBottomTicks ? 26 : 16;
+    const subBarH = 14;
+    const subGap = 3;
     const groupH = seriesNames.length * subBarH + (seriesNames.length - 1) * subGap;
-    const groupPad = 20;
+    const groupPad = 14;
     const stride = groupH + groupPad;
-    const height = Math.max(200, top + groups.length * stride + bottom);
-    const plotW = Math.max(180, width - plotLeft - right);
+    const height = Math.max(160, top + groups.length * stride + bottom);
+    const plotW = Math.max(160, width - plotLeft - right);
     const x = (v) => plotLeft + (plotW * (v - scale.min)) / (scale.max - scale.min || 1);
     const zeroX = x(clampZero(scale));
 
@@ -3008,7 +4016,7 @@ function renderGroupedBarChart(chart, resolveDatum, plainText) {
       ? renderVerticalGrid(
         scale.ticks,
         scale.ticks.map((v) => formatTickValue(v, fmt)),
-        { top, bottom, height, x, zeroAxis: true },
+        { top, bottom, height, x, zeroAxis: true, labelBottomOffset: 8 },
       )
       : '';
 
@@ -3025,42 +4033,43 @@ function renderGroupedBarChart(chart, resolveDatum, plainText) {
         const bw = Math.max(2, Math.abs(vx - zeroX));
         const bx = Math.min(zeroX, vx);
         const isHi = sName === hiSeries;
-        const valX = v >= 0 ? bx + bw + 6 : bx - 6;
+        const valX = v >= 0 ? bx + bw + 5 : bx - 5;
         const valAnchor = v >= 0 ? 'start' : 'end';
         const valCls = v < 0
           ? (isHi ? 'chart-value is-negative' : 'chart-value is-muted')
-          : (isHi ? 'chart-value' : 'axis-label');
+          : (isHi ? (hasNeg ? 'chart-value is-strong' : 'chart-value is-accent') : 'axis-label');
         return `<rect x="${coord(bx)}" y="${coord(by)}" width="${coord(bw)}" height="${subBarH}" style="fill:${seriesColor(sName, v)}"${metricAttrs(item.r)}><title>${esc(g.label)} · ${esc(sName)}: ${esc(item.r.formatted)}</title></rect>`
-          + `<text x="${coord(valX)}" y="${coord(by + subBarH - 3)}" text-anchor="${valAnchor}" class="${valCls}" style="font-size:11.5px">${esc(item.r.formatted)}</text>`;
+          + `<text x="${coord(valX)}" y="${coord(by + subBarH - 2.5)}" text-anchor="${valAnchor}" class="${valCls}" style="font-size:10px">${esc(item.r.formatted)}</text>`;
       }).join('');
-      return renderMultilineText(wrapped[gi], labelColW - 12, yMid) + bars;
+      return renderMultilineText(wrapped[gi], labelColW - 10, yMid, { cls: 'chart-label', extraAttrs: ' data-focus="true"', lineHeight: 13, baselineOffset: 3.5 }) + bars;
     }).join('');
     const baseline = `<line x1="${coord(zeroX)}" y1="${coord(top - 4)}" x2="${coord(zeroX)}" y2="${coord(height - bottom)}" class="axis"/>`;
     return wrapChartSvg(width, height, chart, plainText, `${legend.svg}${gridSvg}${rows}${baseline}`);
   }
 
-  // Vertical clustered bars
-  const allVals = groups.flatMap((g) => g.items.map((s) => s.r.value));
-  const hasNeg = allVals.some((v) => v < 0);
-  const height = hasNeg ? 384 : 368;
-  const yScale = computeAxisScale(allVals, {
+  // Vertical clustered bars (exact Mode 1 696px proportions + open-whitespace vertical callout)
+  const callouts = normalizeChartCallouts(chart);
+  const hasCallout = callouts.length > 0;
+  const hasSubs = groups.some((g) => Boolean(g.sub));
+  const yScale = computeAxisScale(allValsFlat, {
     zeroBaseline: true,
     minOverride: chart.y_min ?? null,
     maxOverride: chart.y_max ?? null,
-    padRatio: hasNeg ? 0.22 : 0.14,
+    padRatio: hasCallout ? 0.36 : (hasNeg ? 0.22 : 0.14),
     targetTicks: 5,
     label: `${chart.title}:y`,
   });
   const yTickLabels = yScale.ticks.map((v) => formatTickValue(v, fmt));
-  const left = Math.max(66, Math.min(118, Math.ceil(Math.max(...yTickLabels.map((t) => estimateTextWidth(t, 12))) + 18)));
-  const right = 24;
+  const left = Math.max(42, Math.min(98, Math.ceil(Math.max(...yTickLabels.map((t) => estimateTextWidth(t, tickFontPx))) + 14)));
+  const right = 16;
   const legend = renderWrappingLegend(
     seriesNames.map((name) => ({ label: name, cls: 'bar', fill: seriesColor(name, 1) })),
-    { xStart: left, xEnd: width - right, yStart: 18 },
+    { xStart: left, xEnd: width - right, yStart: 14, compact: true },
   );
 
-  const top = legend.bottomY + (chart.y_label ? 24 : 12);
-  const bottom = hasNeg ? 66 : 56;
+  const top = legend.bottomY + (chart.y_label ? 20 : 8) + (hasCallout ? 18 : 0);
+  const bottom = hasNeg ? 54 : (hasSubs ? 42 : 44);
+  const height = hasNeg ? 302 : (hasCallout ? 278 : 258);
   const plotW = width - left - right;
   const plotH = height - top - bottom;
   const y = (v) => top + plotH * (1 - (v - yScale.min) / (yScale.max - yScale.min || 1));
@@ -3073,17 +4082,21 @@ function renderGroupedBarChart(chart, resolveDatum, plainText) {
     width,
     y,
     zeroAxis: true,
+    tickGap: 7,
+    baselineOffset: 3.5,
   });
 
   const slotW = plotW / groups.length;
-  const groupPad = Math.max(22, slotW * 0.22);
+  const groupPad = Math.max(18, slotW * 0.24);
   const usableGroupW = Math.max(24, slotW - groupPad);
-  const intraGap = 4;
-  const barW = Math.min(36, Math.max(10, (usableGroupW - intraGap * (seriesNames.length - 1)) / seriesNames.length));
+  const intraGap = 3;
+  const barW = Math.min(30, Math.max(10, (usableGroupW - intraGap * (seriesNames.length - 1)) / seriesNames.length));
   const totalClusterW = barW * seriesNames.length + intraGap * (seriesNames.length - 1);
-  const maxValW = Math.max(...groups.flatMap((g) => g.items.map((s) => estimateTextWidth(s.r.formatted, 11.5))));
-  const showAllVals = barW + intraGap >= maxValW - 2;
+  const maxValW = Math.max(...groups.flatMap((g) => g.items.map((s) => estimateTextWidth(s.r.formatted, tickFontPx))));
+  const showAllVals = barW + intraGap >= maxValW + 2;
 
+  const barMeta = [];
+  const avoidBoxes = [];
   const clusters = groups.map((g, gi) => {
     const cx = left + (gi + 0.5) * slotW;
     const x0 = cx - totalClusterW / 2;
@@ -3093,30 +4106,67 @@ function renderGroupedBarChart(chart, resolveDatum, plainText) {
       if (!item) return '';
       const v = item.r.value;
       const bx = x0 + si * (barW + intraGap);
+      const bCenterX = bx + barW / 2;
       const vY = y(v);
       const rectY = v >= 0 ? Math.min(vY, zeroY) : zeroY;
       const rectH = Math.max(2, Math.abs(vY - zeroY));
       const isHi = sName === hiSeries;
       const showLbl = showAllVals || isHi;
       const lblY = v >= 0
-        ? Math.max(top + 12, rectY - 6)
-        : Math.min(base + 4, rectY + rectH + 14);
+        ? Math.max(top + 11, rectY - 4.5)
+        : Math.min(base + 4, rectY + rectH + 12);
       const valCls = v < 0
         ? (isHi ? 'chart-value is-negative' : 'chart-value is-muted')
-        : (isHi ? 'chart-value' : 'axis-label');
+        : (isHi ? (hasNeg ? 'chart-value is-strong' : 'chart-value is-accent') : 'axis-label');
+      if (showLbl) {
+        avoidBoxes.push(makeTextBox(bCenterX, lblY, item.r.formatted, { anchor: 'middle', fontSize: tickFontPx, height: 12 }));
+      }
+      barMeta.push({ group: g.label, series: sName, cx: bCenterX, rectY, rectH, lblY, showLbl, isHi, v });
       return `<rect x="${coord(bx)}" y="${coord(rectY)}" width="${coord(barW)}" height="${coord(rectH)}" style="fill:${seriesColor(sName, v)}"${metricAttrs(item.r)}><title>${esc(g.label)} · ${esc(sName)}: ${esc(item.r.formatted)}</title></rect>`
-        + (showLbl ? `<text x="${coord(bx + barW / 2)}" y="${coord(lblY)}" text-anchor="middle" class="${valCls}" style="font-size:11.5px;${isHi ? 'font-weight:700' : ''}">${esc(item.r.formatted)}</text>` : '');
+        + (showLbl ? `<text x="${coord(bCenterX)}" y="${coord(lblY)}" text-anchor="middle" class="${valCls}" style="font-size:10px;${isHi ? 'font-weight:600' : 'font-weight:450'}">${esc(item.r.formatted)}</text>` : '');
     }).join('');
-    const wrappedX = wrapLabelLines(g.label, Math.max(64, slotW - 8), 12, 2);
-    const xLblOffset = hasNeg ? (wrappedX.length > 1 ? 26 : 22) : (wrappedX.length > 1 ? 22 : 16);
-    const xLbl = renderMultilineText(wrappedX, cx, base + xLblOffset, { anchor: 'middle', cls: 'axis-label', lineHeight: 14 });
+    if (g.sub) {
+      const xMain = `<text x="${coord(cx)}" y="${coord(base + 18)}" text-anchor="middle" class="chart-label" data-focus="true">${esc(truncateText(g.label, Math.max(54, slotW - 6), catFontPx))}</text>`;
+      const xSub = `<text x="${coord(cx)}" y="${coord(base + 31)}" text-anchor="middle" class="axis-label">${esc(truncateText(g.sub, Math.max(54, slotW - 6), tickFontPx))}</text>`;
+      return bars + xMain + xSub;
+    }
+    const wrappedX = wrapLabelLines(g.label, Math.max(58, slotW - 8), catFontPx, 2);
+    const xLblOffset = hasNeg ? (wrappedX.length > 1 ? 24 : 20) : (wrappedX.length > 1 ? 18 : 14);
+    const xLbl = renderMultilineText(wrappedX, cx, base + xLblOffset, {
+      anchor: 'middle',
+      cls: 'chart-label',
+      extraAttrs: ' data-focus="true"',
+      lineHeight: 13,
+      baselineOffset: 3.5,
+    });
     return bars + xLbl;
   }).join('');
 
-  const yTitle = chart.y_label ? `<text x="${coord(left)}" y="${coord(top - 12)}" text-anchor="start" class="axis-title">${esc(chart.y_label)}</text>` : '';
+  // Render open-whitespace editorial callouts with vertical pointer hairlines stopping strictly above numeric bar labels
+  const calloutParts = [];
+  for (const c of callouts) {
+    const targetBar = barMeta.find((b) => b.group === c.target && (!c.series || b.series === c.series))
+      ?? barMeta.findLast((b) => b.isHi)
+      ?? barMeta.at(-1);
+    if (!targetBar) continue;
+    const tipY = targetBar.showLbl ? targetBar.lblY - 13 : targetBar.rectY - 6;
+    const placed = renderVerticalEditorialCallout({
+      targetX: targetBar.cx,
+      tipY,
+      text: c.text,
+      subtext: c.subtext ?? null,
+      accent: !hasNeg || targetBar.v < 0,
+      bounds: { left: left + 4, right: width - right, top: legend.bottomY + 4, bottom: base - 4 },
+      avoidBoxes,
+    });
+    avoidBoxes.push(placed.box);
+    calloutParts.push(placed.svg);
+  }
+
+  const yTitle = chart.y_label ? `<text x="${coord(left)}" y="${coord(top - 10)}" text-anchor="start" class="axis-title">${esc(chart.y_label)}</text>` : '';
   const zeroAxis = `<line x1="${coord(left)}" y1="${coord(zeroY)}" x2="${coord(width - right)}" y2="${coord(zeroY)}" class="axis"/>`;
 
-  return wrapChartSvg(width, height, chart, plainText, `${legend.svg}${yGrid}${yTitle}${clusters}${zeroAxis}`);
+  return wrapChartSvg(width, height, chart, plainText, `${legend.svg}${yGrid}${yTitle}${clusters}${calloutParts.join('')}${zeroAxis}`);
 }
 
 export function renderChartSvg(chart, { resolveDatum, plainText, chartIndex = null }) {

@@ -998,7 +998,7 @@ function buildGalleryDataset({ includeEdgeCases = false } = {}) {
         title: '全部 {{metric:chart-count}} 定量咨询图表统一收敛至出版级编辑视觉体系，零装饰噪声且图形事实与数据逐点对齐',
         fact_refs: ['f-comparison', 'f-consulting'],
         result_refs: ['chart-count', 'flagship-rev', 'retention-peak', 'profit-lift'],
-        interpretation: '以纯黑强字阶、极淡发丝网格、直接标注和唯一印刷深朱红焦点替代高饱和色块与装饰圆角套框，使决策者在三秒内锁定关键对比。',
+        interpretation: '以严格等比出版栏宽、紧凑实像素字阶、五阶暖建筑石灰色阶与唯一低饱和克制朱红焦点替代高饱和多色块与顶栏按钮盒，使决策者在三秒内锁定关键对比。',
         decision_change: '后续所有定量交付统一由本编译器单源输出 HTML 与完整 Markdown，禁止手工拼接或退回旧壳样式。',
         counterevidence: ['极高类别数或超长多语言混合标签在极窄移动端仍可能触发折行省略，需要按需切分附录表格。'],
         limitation: '本图鉴数据为结构化验收样例，仅证明图表视觉与单源编译能力，不用于真实企业经营决策。',
@@ -1144,7 +1144,7 @@ function buildGalleryDataset({ includeEdgeCases = false } = {}) {
       {
         title: '视觉体系与硬工艺校验说明',
         content: [
-          '采用瑞士国际主义出版风（Swiss Editorial）统一视觉家族：极浅纸白画布、零圆角图板、极淡发丝网格、纯黑强字阶与 0 轴基准，配唯一印刷深朱红（#B8321A）单点焦点。',
+          '采用克制出版图表语法（Restrained Editorial Chart Craft）：1:1 696px 纸白零圆角图板、10–11.5px 实像素字阶、五阶暖建筑石灰色阶与唯一低饱和克制朱红（#AE3A28）单点焦点。',
           '所有 SVG 图表由单一确定性编译器生成，内置中文宽度动态留白、两行折行、确定性防碰撞与轴压扁熔断。',
         ],
       },

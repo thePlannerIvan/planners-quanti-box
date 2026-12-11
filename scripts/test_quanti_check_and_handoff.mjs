@@ -846,6 +846,30 @@ test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification 
     const rBaseFail = await runQuanti(['check', clsDir, '--stage', 'preflight', '--json']);
     assert.equal(rBaseFail.status, 1);
     assert.ok(JSON.parse(rBaseFail.stdout).errors.some((e) => e.code === 'classification_audit_status_overclaimed'));
+
+    // Canonical record_id in classification-audit.json sampled_rows is accepted alongside legacy row_id, and fabricated record_id is blocked
+    const realRecordIds = normRows.map((r) => r.record_id);
+    const recIdPassAudit = {
+      schema_version: '2.0',
+      sample_plan: '使用规范主键 record_id 执行两轮分层抽样复核',
+      agreement_threshold: 0.85,
+      review_rounds: [
+        { round: 1, sampled_rows: [{ record_id: realRecordIds[0], initial_label: '测评', reviewed_label: '测评', agreed: true, note: '一致' }] },
+        { round: 2, sampled_rows: [{ record_id: realRecordIds[1], initial_label: '开箱', reviewed_label: '开箱', agreed: true, note: '一致' }] },
+      ],
+      revision_delta: { changed_rows: 0, total_rows: 4, share_changed: 0, class_shift_summary: '无变更' },
+      disagreements: [],
+      status: 'passed',
+    };
+    fs.writeFileSync(path.join(clsDir, 'classification-audit.json'), JSON.stringify(recIdPassAudit, null, 2));
+    const rRecIdOk = await runQuanti(['check', clsDir, '--stage', 'preflight', '--json']);
+    assert.equal(rRecIdOk.status, 0, `record_id classification audit should pass:\n${rRecIdOk.stdout}\n${rRecIdOk.stderr}`);
+
+    recIdPassAudit.review_rounds[0].sampled_rows[0].record_id = 'r_fabricated_record_id';
+    fs.writeFileSync(path.join(clsDir, 'classification-audit.json'), JSON.stringify(recIdPassAudit, null, 2));
+    const rRecIdFake = await runQuanti(['check', clsDir, '--stage', 'preflight', '--json']);
+    assert.equal(rRecIdFake.status, 1);
+    assert.ok(JSON.parse(rRecIdFake.stdout).errors.some((e) => e.code === 'classification_unknown_row_id'));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -1240,6 +1264,221 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('Slice 5A: judgment_title_consistency allows concise short headlines anchored by judgment_id across preflight, render, and final', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-s5a-'));
+  try {
+    const runDir = path.join(tmp, 'short-titles');
+    const shortSpec = makeReportSpec();
+    // Long conditional judgment titles stay in judgments[]
+    shortSpec.judgments[0].title = 'A 渠道承担样本主要内容规模，累计笔记量显著高于 B 渠道，但规模差异本身不能说明渠道效果更优';
+    shortSpec.judgments[1].title = 'B 渠道高互动集中在 3 月单点，现有均值不足以支持渠道优劣排名（仅四个月度点）';
+    // Concise magazine short headlines (<=22 chars) in hero, conclusions, and sections
+    shortSpec.hero.headline = 'B 渠道均值受单月峰值扭曲，暂难排名';
+    shortSpec.hero.conclusions[0].title = 'A 渠道占样本主体，规模不等同效率';
+    shortSpec.hero.conclusions[1].title = '3 月单点推高均值，暂缓渠道排名';
+    shortSpec.sections[0].title = 'A 渠道累计 {{metric:a-notes}}，规模不等同效率';
+    shortSpec.sections[1].title = 'B 渠道均值对 3 月单点高度敏感';
+
+    setupQuickRun(runDir, { specOverrides: shortSpec });
+
+    const pre = await runQuanti(['check', runDir, '--stage', 'preflight', '--json']);
+    assert.equal(pre.status, 0, `concise short headlines should pass preflight:\n${pre.stdout}\n${pre.stderr}`);
+
+    const ren = await runQuanti(['render', runDir]);
+    assert.equal(ren.status, 0, `concise short headlines should render cleanly:\n${ren.stdout}\n${ren.stderr}`);
+
+    const html = fs.readFileSync(path.join(runDir, 'analysis-report.html'), 'utf8');
+    const md = fs.readFileSync(path.join(runDir, 'analysis-report.md'), 'utf8');
+    assert.ok(html.includes('B 渠道均值受单月峰值扭曲，暂难排名'), 'HTML must render concise hero headline');
+    assert.ok(md.includes('B 渠道均值受单月峰值扭曲，暂难排名'), 'Markdown must render concise hero headline');
+    assert.ok(html.includes('A 渠道占样本主体，规模不等同效率'), 'HTML must render concise conclusion title');
+    assert.ok(md.includes('A 渠道累计 95篇，规模不等同效率'), 'Markdown must resolve bound metric in concise section title');
+
+    const fin = await runQuanti(['check', runDir, '--stage', 'final', '--no-handoff', '--json']);
+    assert.equal(fin.status, 0, `concise short headlines should pass final check:\n${fin.stdout}\n${fin.stderr}`);
+
+    // Equivalent comparative inversion with swapped subjects ("B 渠道累计笔记量低于 A 渠道") must also pass
+    const swapDir = path.join(tmp, 'swap-subjects');
+    const swapSpec = makeReportSpec();
+    swapSpec.judgments[0].title = 'A 渠道累计笔记量显著高于 B 渠道，反映当前样本构成不均衡';
+    swapSpec.sections[0].title = 'B 渠道累计笔记量低于 A 渠道';
+    setupQuickRun(swapDir, { specOverrides: swapSpec });
+    const swapPre = await runQuanti(['check', swapDir, '--stage', 'preflight', '--json']);
+    assert.equal(swapPre.status, 0, `swapped equivalent comparison should pass preflight:\n${swapPre.stdout}\n${swapPre.stderr}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Slice 5B: judgment_title_consistency strictly blocks dangling/missing judgment_id, action_status conflict, direction inversion, cross-judgment metric drift, blank titles, and causal short-title overclaims', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-s5b-'));
+  try {
+    const blockedCases = [
+      ['dangling hero judgment_id', (s) => { s.hero.judgment_id = 'ghost-judgment'; }],
+      ['dangling conclusion judgment_id', (s) => { s.hero.conclusions[0].judgment_id = 'ghost-judgment'; }],
+      ['dangling section judgment_id', (s) => { s.sections[0].judgment_id = 'ghost-judgment'; }],
+      ['missing hero judgment_id', (s) => { delete s.hero.judgment_id; }],
+      ['missing conclusion judgment_id', (s) => { delete s.hero.conclusions[0].judgment_id; }],
+      ['missing section judgment_id', (s) => { delete s.sections[0].judgment_id; }],
+      ['hero.action_status mismatch', (s) => { s.hero.action_status = 'direct'; }],
+      ['no-action vs immediate rollout title', (s) => {
+        s.sections[0].title = 'A 渠道规模大，建议立即全量加码投放';
+      }],
+      ['data-needed vs immediate budget shift headline', (s) => {
+        s.hero.headline = 'B 渠道表现突出，立即重配预算';
+      }],
+      ['test-first vs skip-test full rollout title', (s) => {
+        s.judgments[0].action_status = 'test-first';
+        s.judgments[0].action = '先小步试投验证单篇效率。';
+        s.sections[0].title = 'A 渠道领先，跳过验证直接全量上线';
+      }],
+      ['direct vs no-action refusal title', (s) => {
+        s.judgments[0].action_status = 'direct';
+        s.judgments[0].action = '扩大 A 渠道常青内容配比。';
+        s.sections[0].title = '暂不行动，数据不足无法决策';
+      }],
+      ['support polarity flip (unsupported vs supported)', (s) => {
+        s.hero.headline = 'B 渠道均值足以支持优劣排名';
+      }],
+      ['trend polarity flip (up vs down)', (s) => {
+        s.judgments[0].title = 'A 渠道内容复购率较前期显著上升';
+        s.sections[0].title = 'A 渠道内容复购率显著下降';
+      }],
+      ['trend direct negation flip (up vs not-up)', (s) => {
+        s.judgments[0].title = 'A 渠道内容复购率较前期显著上升';
+        s.sections[0].title = 'A 渠道内容复购率并未上升';
+      }],
+      ['comparative polarity flip same subject order (higher vs lower)', (s) => {
+        s.judgments[0].title = 'A 渠道累计笔记量高于 B 渠道';
+        s.sections[0].title = 'A 渠道累计笔记量低于 B 渠道';
+      }],
+      ['comparative subject inversion with same comparator (A>B turned into B>A)', (s) => {
+        s.judgments[0].title = 'A 渠道累计笔记量高于 B 渠道';
+        s.sections[0].title = 'B 渠道累计笔记量高于 A 渠道';
+      }],
+      ['correlation sign flip (positive vs negative)', (s) => {
+        s.judgments[0].title = '内容频次与样本互动率呈正相关';
+        s.sections[0].title = '内容频次与样本互动率呈负相关';
+      }],
+      ['cross-judgment unbound metric in section short title', (s) => {
+        s.sections[0].title = 'B 渠道单点 {{metric:b-mar}} 拉高均值';
+      }],
+      ['whitespace-only explicit headline', (s) => {
+        s.hero.headline = '   ';
+      }],
+    ];
+
+    for (const [label, mutate] of blockedCases) {
+      const dir = path.join(tmp, `block-${label.replace(/[^a-z0-9]/gi, '_')}`);
+      const spec = makeReportSpec();
+      mutate(spec);
+      setupQuickRun(dir, { specOverrides: spec });
+      const res = await runQuanti(['check', dir, '--stage', 'preflight', '--json']);
+      assert.equal(res.status, 1, `expected "${label}" to fail preflight`);
+      const parsed = JSON.parse(res.stdout);
+      assert.ok(
+        parsed.errors.some((e) => e.code === 'judgment_title_consistency'),
+        `expected judgment_title_consistency for "${label}", got ${JSON.stringify(parsed.errors)}`,
+      );
+    }
+
+    // Render must also refuse contradictory short titles
+    const badRenderDir = path.join(tmp, 'bad-render');
+    const badRenderSpec = makeReportSpec();
+    badRenderSpec.hero.headline = 'B 渠道均值足以支持优劣排名';
+    setupQuickRun(badRenderDir, { specOverrides: badRenderSpec });
+    const badRender = await runQuanti(['render', badRenderDir]);
+    assert.notEqual(badRender.status, 0, 'render must refuse contradictory hero headline');
+
+    // Negated full-rollout phrasing on test-first must NOT false-positive
+    const negOkDir = path.join(tmp, 'neg-test-first-ok');
+    const negOkSpec = makeReportSpec();
+    negOkSpec.judgments[0].action_status = 'test-first';
+    negOkSpec.judgments[0].action = '先做小步试投验证效率。';
+    negOkSpec.sections[0].title = '先小步验证，暂不全量上线';
+    setupQuickRun(negOkDir, { specOverrides: negOkSpec });
+    const negOk = await runQuanti(['check', negOkDir, '--stage', 'preflight', '--json']);
+    assert.equal(negOk.status, 0, `negated rollout phrasing on test-first should pass:\n${negOk.stdout}\n${negOk.stderr}`);
+
+    // Causal overclaim hidden inside concise section title must still be caught by causal_overclaim
+    const causalTitleDir = path.join(tmp, 'causal-short-title');
+    const causalTitleSpec = makeReportSpec();
+    causalTitleSpec.sections[0].title = '高发帖规模直接导致了互动飙升';
+    setupQuickRun(causalTitleDir, { specOverrides: causalTitleSpec });
+    const causalRes = await runQuanti(['check', causalTitleDir, '--stage', 'preflight', '--json']);
+    assert.equal(causalRes.status, 1);
+    assert.ok(
+      JSON.parse(causalRes.stdout).errors.some((e) => e.code === 'causal_overclaim'),
+      `expected causal_overclaim for causal short section title, got ${causalRes.stdout}`,
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Slice 5C: unbound_prose_number whitelists word-bounded product spec tokens (Speed 2K/4K/8K/3D/5G/1080P) while strictly blocking statistical counts, percentages, fractions, and numeric lookalikes', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-s5c-'));
+  try {
+    // 1. Positive: legitimate product technical spec tokens pass preflight, render, and final cleanly
+    const okDir = path.join(tmp, 'spec-tokens-ok');
+    const okSpec = makeReportSpec();
+    okSpec.hero.headline = 'Speed 2K 与 4K/8K 机型走势待验证';
+    okSpec.hero.answer = '旗舰Speed 2K跑鞋、4K 画质、8K 视频与 3D 打印、5G 套餐在样本中均有讨论，Users prefer Speed 2K. A 渠道累计 {{metric:a-notes}}。';
+    okSpec.facts[0].text = 'Speed 2K / 4K 画质 / 8K / 2D / 3D 打印 / 4D / 2G / 3G / 4G / 5G 套餐 / 6G 与 1080P、720P 词边界受控放行，A 渠道累计 {{metric:a-notes}}。';
+    okSpec.sections[0].title = 'Speed 2K 与 3D 缓震样本构成';
+    okSpec.next_steps = ['补充 Speed 2K 元气配色与 4G/5G 机型单篇明细后复算。'];
+    setupQuickRun(okDir, { specOverrides: okSpec });
+
+    const preOk = await runQuanti(['check', okDir, '--stage', 'preflight', '--json']);
+    assert.equal(preOk.status, 0, `valid product spec tokens should pass preflight:\n${preOk.stdout}\n${preOk.stderr}`);
+    const renOk = await runQuanti(['render', okDir]);
+    assert.equal(renOk.status, 0, `valid product spec tokens should render cleanly:\n${renOk.stdout}\n${renOk.stderr}`);
+    const finOk = await runQuanti(['check', okDir, '--stage', 'final', '--no-handoff', '--json']);
+    assert.equal(finOk.status, 0, `valid product spec tokens should pass final:\n${finOk.stdout}\n${finOk.stderr}`);
+
+    // 2. Negative: metric lookalikes, counts, percentages, fractions, weights, durations, and currency amounts MUST fail unbound_prose_number
+    const blockedProse = [
+      ['metric thousands 10K/50K', '差评数达 10K，曝光超 50K。'],
+      ['metric thousands 5K/12K', '单月预算 5K，累计互动 12K。'],
+      ['decimal thousands 2.4K', '环比净增 2.4K 条互动。'],
+      ['currency prefix ¥4K / $2K', '旗舰定价 ¥4K，海外售价 $2K。'],
+      ['spaced currency ¥ 4K / RMB 4K', '活动门槛 ¥ 4K，代理报价 RMB 4K。'],
+      ['currency suffix 4K元 / 2K块 / 4K 元', '客单价约 4K元，起售价 2K块，上限 4K 元。'],
+      ['signed/plus/percent +2K / -4K / 2K+ / 4K%', '环比 +2K，同比 -4K，曝光 2K+，异常 4K%。'],
+      ['non-spec units 4KB / 5GB / 2Km / 4Kg / 3Days', '缓存 4KB，内存 5GB，距离 2Km，重 4Kg，期 3Days。'],
+      ['shoe weights 240g / 15g', '单只鞋重 240g，较上一代轻 15g。'],
+      ['retention durations 7D / 30D', '核心用户 7D 留存高于 30D 复购。'],
+      ['space-separated 2 K / 5 g', '共筛选 2 K 篇笔记与 5 g 样本。'],
+      ['mixed spec token + unbound count/pct/fraction', 'Speed 2K 共有 120 条评论，好评率 82.5%，得分 3/5。'],
+      ['quantified lowercase count 流失 4k 人', '本季流失 4k 人导致复购承压。'],
+      ['uppercase K with classifier 2K 条评论', '样本池新增 2K 条评论待清洗。'],
+      ['lowercase grams 重 5g', '单只鞋垫重 5g 较上一代更轻。'],
+      ['lowercase days 留存 3d', '冷启动新客留存 3d 偏低。'],
+      ['lowercase 4k without classifier', '低配版本仅支持 4k 导出。'],
+      ['quantity prefix before uppercase K 约 4K / 累计 8K', '核心词条累计 8K，覆盖约 4K 样本。'],
+    ];
+
+    for (const [label, prose] of blockedProse) {
+      const dir = path.join(tmp, `block-${label.replace(/[^a-z0-9]/gi, '_')}`);
+      const s = makeReportSpec();
+      s.facts[0].text = prose;
+      setupQuickRun(dir, { specOverrides: s });
+      const res = await runQuanti(['check', dir, '--stage', 'preflight', '--json']);
+      assert.equal(res.status, 1, `expected "${label}" to fail unbound_prose_number`);
+      const parsed = JSON.parse(res.stdout);
+      assert.ok(
+        parsed.errors.some((e) => e.code === 'unbound_prose_number'),
+        `expected unbound_prose_number for "${label}", got ${JSON.stringify(parsed.errors)}`,
+      );
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+
+
 
 
 

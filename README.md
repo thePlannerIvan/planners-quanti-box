@@ -26,11 +26,11 @@
 **Planners Quanti Box** 为定量分析建立四道质量`门禁（Gate）`——先做`数据体检`与`数据可行性检查（Fail-fast viability check）`，**请你确认方案再跑数**，把计算数值、客观事实与业务判断拆开落盘，最后经`单源编译（Single-source render）`产出能回到原始数据行验证的报告：
 
 ```text
-你的结构化数据（CSV / TSV / XLSX / JSON）
-  → 1. 数据体检与关系扫描，按复杂度匹配速览 / 标准 / 深度分析方法
+你的结构化数据（CSV / TSV / XLSX / JSON）或上游分析底表（analysis-dataset.jsonl）
+  → 1. 数据体检与关系扫描（脏导出支持 repaired_from 修复溯源），匹配速览 / 标准 / 深度分析方法
   → 2. 暂停等你确认分析方案（先说清“算什么、绝对不承诺什么”）
-  → 3. 规范化计算 + 稳健性挑战 + 图表与业务判断合成
-  → 4. 交付：可复算的 Markdown 报告 + 断网可双击打开的离线 HTML 报告
+  → 3. 统一 record_id 规范清洗 + 确定性计算 + 稳健性挑战 + 判断合成
+  → 4. 交付：100% 全展开 Markdown + 瑞士纸白渐进折叠离线 HTML（左侧轻目录 + 22 种 1:1 696px 克制出版图表）
 ```
 
 - **开箱覆盖 9 类定量决策方法族**（不用自己提前挑统计模型，直接丢数据和业务问题即可）：
@@ -47,7 +47,7 @@
 | A/B 测试、促销活动或上线前后的真实增量 | 实验与因果 | 若识别假设（随机化/平行趋势等）不成立，立即停止因果措辞 |
 | 按当前趋势推演未来容量或资源预算区间 | 预测与情景 | 数据跨度不足或存在结构突变时仅做条件情景推演，不给单点承诺 |
 
-- **图表与正文数字绝不打架**：图表只读取计算阶段落盘的数据序列，写报告阶段不再现编数字。
+- **图表与正文数字绝不打架，且克制如出版物**：图表只读取计算阶段落盘的数据序列，写报告阶段不再现编数字；全套 22 种内联 SVG 采用`克制出版图表语法（Restrained Editorial Chart Craft）`（1:1 `696px` 出版栏宽、10–11.5px 实像素字阶、五阶暖建筑灰阶 + 单点克制朱红 `#AE3A28`、图脚轻灰导出文字链），配瑞士纸白`渐进折叠（Progressive Disclosure）`简报与常驻左侧轻目录，并支持与 `planners-quali-box` 以统一 `record_id` `分析底表（Analysis Dataset）`原生衔接。
 
 ---
 
@@ -99,7 +99,7 @@ npx skills add https://github.com/thePlannerIvan/planners-quanti-box --skill pla
 
 ### 权威接口、任务分档与方案确认（Plan Sign-off）
 
-- **四件核心产物 + 轻量 `plan.json`**：`source-index.json`（Standard/Deep 必选，`source-index/3.0.0`）→ `dataset-manifest.json` → `analysis-results.json`（脚本直出并绑定`计算轨迹（computation_trace）`哈希）→ 统一 `report-spec.json`（显式落实`事实与判断分离（Fact vs. Judgment Separation）`），经`单源编译（Single-source render）`一次生成 22 种出版级内联 SVG 图表的离线 HTML 与完整 Markdown。
+- **四件核心产物 + 轻量 `plan.json`**：`source-index.json`（Standard/Deep 必选，`source-index/3.0.0`，支持 `repaired_from` `修复溯源（Repaired Lineage）`与跨箱`分析底表（Analysis Dataset）`导入）→ `dataset-manifest.json`（统一 `record_id` 主键）→ `analysis-results.json`（脚本直出并绑定`计算轨迹（computation_trace）`哈希）→ 统一 `report-spec.json`（显式落实`事实与判断分离（Fact vs. Judgment Separation）`与观察性短题锚定），经`单源编译（Single-source render）`一次生成 100% 全展开 Markdown 与瑞士纸白`渐进折叠（Progressive Disclosure）`离线 HTML（22 种 1:1 `696px` 内联 SVG 图表、左侧轻目录、图脚轻链与去重折叠定性原音）。
 - **任务分档**：`Quick`（单表低风险描述/比较）、`Standard`（多维跨表规范化 + `来源台账（Source Index）` + 正式 HTML）、`Deep`（分类、推断、驱动、因果或预测，加载专项门禁）。
 - **`方案确认（Plan Sign-off）`**：先跑 `quanti.mjs inspect` 完成`数据体检`与`数据可行性检查（Fail-fast viability check）`，对话确认后写 `plan.json`（含一句话确认范围 `confirmation_scope`）并运行 `node scripts/quanti.mjs check <RUN_DIRECTORY> --stage design`。
 - **公共模组解析（`scripts/lib/planners-modules.mjs`）**：本 Skill 仅解析并消费 `planners-fact-check`（负责 `source-index/3.0.0` 数据快照登记与`可继承的分析结果（verified_analysis）`交接），按以下顺序查找（只解析、不自动克隆）：
@@ -141,7 +141,7 @@ planners-quanti-box/
 ### 回归测试
 
 ```bash
-node evals/run.mjs       # 唯一回归总入口（涵盖全部 11 套确定性回归测试）
+node evals/run.mjs       # 唯一回归总入口（涵盖全部 15 套确定性回归测试）
 ```
 
 </details>

@@ -900,8 +900,8 @@ test('Slice 2A: full mixed-method E2E (Quali -> Quanti compute/render/check with
   const html = fs.readFileSync(path.join(quantiDir, 'analysis-report.html'), 'utf8');
   const md = fs.readFileSync(path.join(quantiDir, 'analysis-report.md'), 'utf8');
 
-  // Verify calm monochrome editorial quote strip in HTML (ZERO border-left!)
-  assert.doesNotMatch(html, /border-left\s*:/i, 'Quanti HTML CSS MUST contain ZERO border-left strips');
+  // Verify calm monochrome editorial quote strip in HTML (ZERO decorative border-left on quote zone!)
+  assert.doesNotMatch(html, /\.quali-evidence-zone\b[^}]*border-left\s*:/i, 'Quanti HTML quote zone MUST contain ZERO decorative border-left strips');
   assert.match(html, /class="quali-evidence-zone"/, 'HTML must render quali-evidence-zone');
   for (const [handle, actor, quote] of [
     ['[E01]', '用户甲', '自动续费前完全没有弹窗提醒，扣款后找客服还要等3天'],
@@ -1150,5 +1150,284 @@ test('Slice 2C (B.4): quali-evidence provenance normalization strictly version-g
   });
   assert.equal(rUp21Sum.resolved.size, 0, '2.1.0 upstream ledger with summary MUST be blocked');
   assert.equal(rUp21Sum.summaryViolations.length, 1);
+});
+
+test('Slice 2D (T-03): overlapping evidence_refs across facts and sections render ONCE in collapsed <details> while Markdown stays 100% expanded and passes SHA-256 final gate', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-mixed-dedup-'));
+  t.after(() => rmDir(tmp));
+
+  const quali = buildQualiVerifiedRun(path.join(tmp, 'quali-work'), {
+    provenance: 'source',
+    coverageStatus: 'full',
+  });
+  const quantiDir = path.join(tmp, 'quanti-run');
+  // Intentionally overlap ev-01 and ev-02 in BOTH facts[] AND sections[]!
+  scaffoldQuantiFromQuali(quantiDir, quali, {
+    factEvidenceRefs: ['ev-01', 'ev-02'],
+    sectionEvidenceRefs: ['ev-01', 'ev-02', 'ev-03'],
+  });
+
+  // Also add a section table to verify progressive disclosure folding in HTML vs full expansion in MD
+  const specPath = path.join(quantiDir, 'report-spec.json');
+  const spec = JSON.parse(fs.readFileSync(specPath, 'utf8'));
+  spec.sections[0].table = {
+    title: '主题评分明细表',
+    columns: ['主主题', '平均 NPS'],
+    rows: [
+      ['续费通知与价格透明', { metric: 'billing_avg_nps' }],
+      ['移动端离线同步', { metric: 'mobile_avg_nps' }],
+    ],
+  };
+  fs.writeFileSync(specPath, JSON.stringify(spec, null, 2));
+
+  const ren = runNode(QUANTI_CLI, ['render', quantiDir], { cwd: tmp });
+  assert.equal(ren.status, 0, `render failed: ${ren.stderr}\n${ren.stdout}`);
+
+  const fin = runNode(QUANTI_CLI, ['check', quantiDir, '--stage', 'final', '--json'], { cwd: tmp });
+  assert.equal(fin.status, 0, `final check failed: ${fin.stderr}\n${fin.stdout}`);
+
+  const html = fs.readFileSync(path.join(quantiDir, 'analysis-report.html'), 'utf8');
+  const md = fs.readFileSync(path.join(quantiDir, 'analysis-report.md'), 'utf8');
+
+  // 1. Each cited evidence_id must render EXACTLY ONCE in HTML (zero duplication between facts & sections)
+  for (const evId of ['ev-01', 'ev-02', 'ev-03']) {
+    const matches = [...html.matchAll(new RegExp(`data-evidence-id="${evId}"`, 'g'))];
+    assert.equal(matches.length, 1, `expected data-evidence-id="${evId}" to render exactly once in HTML, got ${matches.length}`);
+  }
+  const evZones = [...html.matchAll(/class="quali-evidence-zone"/g)];
+  assert.equal(evZones.length, 1, `expected 1 deduplicated quali-evidence-zone in section, got ${evZones.length}`);
+
+  // 2. Evidence zone, supporting facts list, and section data table are ALL wrapped inside default-collapsed <details> in HTML
+  assert.match(html, /<details\b(?![^>]*\bopen\b)[^>]*class="[^"]*\bfold-evidence\b[^"]*"[^>]*>[\s\S]*?class="quali-evidence-zone"/, 'quali-evidence-zone must be wrapped in a default-collapsed <details class="...fold-evidence...">');
+  assert.match(html, /<details\b(?![^>]*\bopen\b)[^>]*class="[^"]*\bfold-facts\b[^"]*"[^>]*>[\s\S]*?class="finding-list"/, 'supporting facts list must be wrapped in a default-collapsed <details class="...fold-facts...">');
+  assert.match(html, /<details\b(?![^>]*\bopen\b)[^>]*class="[^"]*\bfold-table\b[^"]*"[^>]*>[\s\S]*?主题评分明细表/, 'section table must be wrapped in a default-collapsed <details class="...fold-table...">');
+
+  // 3. Markdown stays 100% expanded (zero <details>) AND also deduplicates overlapping quotes!
+  assert.equal(md.includes('<details'), false, 'single-source Markdown must stay 100% expanded (zero <details>)');
+  for (const handle of ['[E01]', '[E02]', '[E03]']) {
+    const mdMatches = [...md.matchAll(new RegExp(handle.replace(/[[\]]/g, '\\$&'), 'g'))];
+    assert.equal(mdMatches.length, 1, `expected Markdown to render ${handle} once without facts/sections duplication, got ${mdMatches.length}`);
+  }
+  assert.ok(md.includes('### 支撑事实与证据'), 'Markdown must keep expanded facts section');
+  assert.ok(md.includes('| 主主题 | 平均 NPS |'), 'Markdown must keep expanded section table');
+});
+
+test('Slice 3 (Wave 1 T-01): --from-quali-analysis prefers analysis-dataset.jsonl, falls back transparently to coded-corpus.jsonl, and preserves upstream record_id with row_id mirror', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-mixed-t01-'));
+  t.after(() => rmDir(tmp));
+
+  function buildAnalysisDatasetQualiRun(baseDir, { writeAnalysisDataset = true, writeLegacyCodedCorpus = false } = {}) {
+    const rawDir = path.join(baseDir, 'raw');
+    const runDir = path.join(baseDir, 'quali-run');
+    fs.mkdirSync(rawDir, { recursive: true });
+    fs.mkdirSync(runDir, { recursive: true });
+
+    fs.writeFileSync(path.join(rawDir, 'comments.csv'), 'id,body\nc1,续航稳但价格高\nc2,配色惊艳愿意复购\n', 'utf8');
+    fs.writeFileSync(path.join(runDir, 'normalized-corpus.jsonl'), [
+      JSON.stringify({
+        record_id: 'social-q2__c1',
+        source_id: 'social-q2',
+        dataset_id: 'social-q2',
+        locator: 'c1',
+        actor_identity: '用户1',
+        identity_status: 'verified',
+        evidence_role: 'consumer_spontaneous',
+        text: '续航稳但价格高',
+        raw_meta: { id: 'c1', likes: '1.5千', price_tier: 'high' },
+      }),
+      JSON.stringify({
+        record_id: 'social-q2__c2',
+        source_id: 'social-q2',
+        dataset_id: 'social-q2',
+        locator: 'c2',
+        actor_identity: '用户2',
+        identity_status: 'verified',
+        evidence_role: 'consumer_spontaneous',
+        text: '配色惊艳愿意复购',
+        raw_meta: { id: 'c2', likes: '800', price_tier: 'mid' },
+      }),
+    ].join('\n') + '\n', 'utf8');
+
+    const analysisArtifacts = [
+      { role: 'evidence_index', path: 'evidence-index.json' },
+      { role: 'report_markdown', path: 'report.md' },
+    ];
+    if (writeAnalysisDataset) {
+      fs.writeFileSync(path.join(runDir, 'analysis-dataset.jsonl'), [
+        JSON.stringify({
+          record_id: 'social-q2__c1',
+          source_id: 'social-q2',
+          primary_code: 'price_friction',
+          codes: ['price_friction', 'battery_praise'],
+          sentiment: 'mixed',
+          brand_stance: 'neutral',
+          friction_tags: ['price', 'value_gap'],
+          dataset_origin_marker: 'from_analysis_dataset',
+        }),
+        JSON.stringify({
+          record_id: 'social-q2__c2',
+          source_id: 'social-q2',
+          primary_code: 'design_appeal',
+          codes: ['design_appeal'],
+          sentiment: 'positive',
+          brand_stance: 'promoter',
+          friction_tags: [],
+          dataset_origin_marker: 'from_analysis_dataset',
+        }),
+      ].join('\n') + '\n', 'utf8');
+      analysisArtifacts.unshift({ role: 'analysis_dataset', path: 'analysis-dataset.jsonl' });
+    }
+    if (writeLegacyCodedCorpus) {
+      fs.writeFileSync(path.join(runDir, 'coded-corpus.jsonl'), [
+        JSON.stringify({
+          record_id: 'social-q2__c1',
+          primary_code: 'legacy_code',
+          codes: ['legacy_code'],
+          dataset_origin_marker: 'from_legacy_coded_corpus',
+        }),
+        JSON.stringify({
+          record_id: 'social-q2__c2',
+          primary_code: 'legacy_code',
+          codes: ['legacy_code'],
+          dataset_origin_marker: 'from_legacy_coded_corpus',
+        }),
+      ].join('\n') + '\n', 'utf8');
+      analysisArtifacts.push({ role: 'coded_corpus', path: 'coded-corpus.jsonl' });
+    }
+
+    fs.writeFileSync(path.join(runDir, 'evidence-index.json'), JSON.stringify({
+      schema_version: '2.0',
+      entries: [{
+        evidence_id: 'ev-1',
+        record_id: 'social-q2__c1',
+        source_id: 'social-q2',
+        dataset_id: 'social-q2',
+        locator: 'c1',
+        actor_identity: '用户1',
+        identity_status: 'verified',
+        evidence_role: 'consumer_spontaneous',
+        handle: 'E01',
+        text: '续航稳但价格高',
+        context: '社媒评论',
+      }],
+    }, null, 2), 'utf8');
+    fs.writeFileSync(path.join(runDir, 'report.md'), '# Quali Analysis Dataset Report\n', 'utf8');
+
+    const siPath = path.join(runDir, 'source-index.json');
+    const fc = (args, stdin) => {
+      const r = spawnSync(process.execPath, [FACT_CHECK_CLI, ...args], {
+        cwd: baseDir,
+        encoding: 'utf8',
+        input: stdin,
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      assert.equal(r.status, 0, `fact-check ${args.join(' ')} failed: ${r.stderr}\n${r.stdout}`);
+    };
+    fc(['ledger', 'init', siPath, '--source-root', '..']);
+    fc(['ledger', 'register-batch', siPath, '--stamp', '--strict-files'], JSON.stringify([{
+      source_id: 'social-q2',
+      path: 'raw/comments.csv',
+      kind: 'corpus',
+      role: '社媒原始评论',
+      provenance: 'source',
+      coverage: 'full',
+      mode: 'normalized_corpus',
+      audit_path: 'normalized-corpus.jsonl',
+      audit_method: 'planners-quali-box/ingest',
+      snapshot_sha256: 'c'.repeat(64),
+    }]));
+    fs.writeFileSync(path.join(runDir, 'verified-analysis.json'), JSON.stringify({
+      contract_version: 'verified-analysis/1.0.0',
+      source_id: 'quali-social-q2',
+      report_path: 'report.md',
+      kind: 'document',
+      role: '社媒评论定性主题诊断',
+      method: 'planners-quali-box/v3',
+      source_index: 'source-index.json',
+      derived_from_sources: ['social-q2'],
+      analysis_artifacts: analysisArtifacts,
+    }, null, 2), 'utf8');
+    fc([
+      'ledger', 'register', siPath,
+      '--id', 'quali-social-q2',
+      '--path', 'quali-run/report.md',
+      '--kind', 'document',
+      '--role', '社媒评论定性主题诊断',
+      '--provenance', 'verified_derived',
+      '--mode', 'verified_analysis',
+      '--audit-path', 'verified-analysis.json',
+      '--audit-method', 'planners-quali-box/v3',
+      '--analysis-artifacts', JSON.stringify(analysisArtifacts),
+      '--derived-from-sources', JSON.stringify(['social-q2']),
+      '--stamp', '--strict-files',
+    ]);
+    return runDir;
+  }
+
+  // Case A: Quali run has ONLY analysis-dataset.jsonl (no coded-corpus.jsonl)
+  const qualiOnlyAD = buildAnalysisDatasetQualiRun(path.join(tmp, 'case-a'), {
+    writeAnalysisDataset: true,
+    writeLegacyCodedCorpus: false,
+  });
+  const outA = path.join(tmp, 'quanti-a', 'analysis-dataset.jsonl');
+  const resA = runNode(QUANTI_CLI, ['normalize', '--from-quali-analysis', qualiOnlyAD, '--output', outA], { cwd: tmp });
+  assert.equal(resA.status, 0, `analysis-dataset only handoff failed:\n${resA.stderr}\n${resA.stdout}`);
+  const outJsonA = JSON.parse(resA.stdout);
+  assert.equal(outJsonA.quali_handoff.dataset_format, 'analysis-dataset');
+  assert.match(outJsonA.quali_handoff.analysis_dataset_path, /analysis-dataset\.jsonl$/);
+  const rowsA = fs.readFileSync(outA, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(rowsA.length, 2);
+  const c1A = rowsA.find((r) => r.record_id === 'social-q2__c1');
+  assert.ok(c1A);
+  assert.equal(c1A.row_id, 'social-q2__c1', 'row_id must mirror inherited upstream record_id (no competing r_* minted)');
+  assert.equal(c1A.sentiment, 'mixed');
+  assert.equal(c1A.brand_stance, 'neutral');
+  assert.equal(c1A.friction_tags, 'price|value_gap');
+  assert.equal(c1A.likes, 1500);
+  assert.equal(c1A.code__price_friction, 1);
+  assert.equal(c1A.code__battery_praise, 1);
+  const manifestA = JSON.parse(fs.readFileSync(path.join(tmp, 'quanti-a', 'dataset-manifest.json'), 'utf8'));
+  assert.equal(manifestA.primary_key, 'record_id');
+  assert.equal(manifestA.tables[0].primary_key_source, 'inherited');
+
+  // Case B: Quali run has BOTH analysis-dataset.jsonl AND legacy coded-corpus.jsonl -> MUST prefer analysis-dataset.jsonl
+  const qualiBoth = buildAnalysisDatasetQualiRun(path.join(tmp, 'case-b'), {
+    writeAnalysisDataset: true,
+    writeLegacyCodedCorpus: true,
+  });
+  const outB = path.join(tmp, 'quanti-b', 'analysis-dataset.jsonl');
+  const resB = runNode(QUANTI_CLI, ['normalize', '--from-quali-analysis', qualiBoth, '--output', outB], { cwd: tmp });
+  assert.equal(resB.status, 0, `dual dataset handoff failed:\n${resB.stderr}\n${resB.stdout}`);
+  const rowsB = fs.readFileSync(outB, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(rowsB[0].dataset_origin_marker, 'from_analysis_dataset', 'must prioritize analysis-dataset.jsonl over legacy coded-corpus.jsonl');
+  assert.equal(rowsB[0].row_id, rowsB[0].record_id);
+
+  // Case C: Legacy Quali run has ONLY coded-corpus.jsonl -> transparent fallback, still inherits record_id + mirrors row_id
+  const qualiLegacy = buildAnalysisDatasetQualiRun(path.join(tmp, 'case-c'), {
+    writeAnalysisDataset: false,
+    writeLegacyCodedCorpus: true,
+  });
+  const outC = path.join(tmp, 'quanti-c', 'analysis-dataset.jsonl');
+  const resC = runNode(QUANTI_CLI, ['normalize', '--from-quali-analysis', qualiLegacy, '--output', outC], { cwd: tmp });
+  assert.equal(resC.status, 0, `legacy coded-corpus handoff failed:\n${resC.stderr}\n${resC.stdout}`);
+  const outJsonC = JSON.parse(resC.stdout);
+  assert.equal(outJsonC.quali_handoff.dataset_format, 'coded-corpus');
+  const rowsC = fs.readFileSync(outC, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(rowsC[0].dataset_origin_marker, 'from_legacy_coded_corpus');
+  assert.equal(rowsC[0].record_id, 'social-q2__c1');
+  assert.equal(rowsC[0].row_id, 'social-q2__c1');
+
+  // Case D: Explicit --analysis-dataset standalone flag
+  const outD = path.join(tmp, 'quanti-d', 'analysis-dataset.jsonl');
+  const resD = runNode(QUANTI_CLI, [
+    'normalize',
+    '--analysis-dataset', path.join(qualiOnlyAD, 'analysis-dataset.jsonl'),
+    '--output', outD,
+    '--provenance', 'source',
+  ], { cwd: tmp });
+  assert.equal(resD.status, 0, `--analysis-dataset standalone failed:\n${resD.stderr}\n${resD.stdout}`);
+  const rowsD = fs.readFileSync(outD, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(rowsD.map((r) => r.record_id), ['social-q2__c1', 'social-q2__c2']);
+  assert.deepEqual(rowsD.map((r) => r.row_id), ['social-q2__c1', 'social-q2__c2']);
 });
 

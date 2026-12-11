@@ -13,7 +13,8 @@ import os
 
 def load_table_rows(run_dir, table_id=None, include_duplicates=False):
     manifest_path = os.path.join(run_dir, "dataset-manifest.json")
-    data_path = os.path.join(run_dir, "normalized-dataset.jsonl")
+    analysis_path = os.path.join(run_dir, "analysis-dataset.jsonl")
+    data_path = analysis_path if os.path.isfile(analysis_path) else os.path.join(run_dir, "normalized-dataset.jsonl")
     if os.path.isfile(manifest_path):
         with open(manifest_path, encoding="utf-8") as mfh:
             manifest = json.load(mfh)

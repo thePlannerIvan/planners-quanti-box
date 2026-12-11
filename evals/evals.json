@@ -21,7 +21,7 @@
       "HTML 与 plan / report-spec / analysis-results 指纹一致，且完整输出 Markdown 底层数据表与反证",
       "Hero 和章节只引用统一 report-spec 中的正式 judgment/fact；fact 可回到具体 result 与 metric contract",
       "百分比尺度与单位显式，重复单位直接失败",
-      "时序图包含格式化刻度与水平发丝网格，采用 FT/Economist 编辑视觉系统"
+      "时序图包含格式化刻度与水平发丝网格，采用克制出版图表语法（1:1 696px / 五阶暖灰 + 单点克制朱红）"
     ]
   },
   {

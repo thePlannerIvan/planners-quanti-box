@@ -28,8 +28,11 @@
             "minItems": 1,
             "items": {
               "type": "object",
-              "required": ["row_id", "initial_label", "reviewed_label", "agreed", "note"],
+              "required": ["initial_label", "reviewed_label", "agreed", "note"],
+              "if": { "not": { "required": ["record_id"] } },
+              "then": { "required": ["row_id"] },
               "properties": {
+                "record_id": { "type": "string", "minLength": 1 },
                 "row_id": { "type": "string", "minLength": 1 },
                 "initial_label": { "type": "string", "minLength": 1 },
                 "reviewed_label": { "type": "string", "minLength": 1 },

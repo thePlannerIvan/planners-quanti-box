@@ -23,7 +23,7 @@ if (process.argv.includes('--help') || process.argv.includes('-h')) {
 const SUITES = [
   { name: 'ingest & compute (dirty data, Excel, viability, dedup, trace, stats templates)', script: 'scripts/test_quanti_ingest_compute.mjs' },
   { name: 'check & handoff (10->4 collapse, 8 hard gates, MD sync, verified_analysis)', script: 'scripts/test_quanti_check_and_handoff.mjs' },
-  { name: 'mixed-method handoff (Quali coded-corpus + evidence_id -> Quanti + 3-hop & anti-summary)', script: 'scripts/test_mixed_handoff.mjs' },
+  { name: 'mixed-method handoff (Quali analysis-dataset / legacy coded-corpus + evidence_id -> Quanti + 3-hop & anti-summary)', script: 'scripts/test_mixed_handoff.mjs' },
   { name: 'post-delivery open-artifact round-trip (Quali + Quanti zero-mutation & report-spec write-back)', script: 'scripts/test_open_artifact_roundtrip.mjs' },
   { name: 'contracts (design stage schema & binding)', script: 'scripts/test_contracts.mjs' },
   { name: '22 charts & editorial shell (all 22 SVGs, guardrails, taste invariants)', script: 'scripts/test_chart_types.mjs' },
@@ -32,7 +32,7 @@ const SUITES = [
   { name: 'report pipeline & offline HTML contract', script: 'scripts/test_report_pipeline.mjs' },
   { name: 'no embedded review bridge or static sign-off form', script: 'scripts/test_no_review_surface.mjs' },
   { name: 'planners-modules read-only adapter', script: 'scripts/lib/planners-modules.test.mjs' },
-  { name: 'quanti hardening (CSV/numeric/TZ/schema/row_id, anti-fake-stamp, HTML SHA-256 gate, raw_meta & 3.0.0)', script: 'scripts/test_quanti_hardening.mjs' },
+  { name: 'quanti hardening (CSV/numeric/TZ/schema/record_id, anti-fake-stamp, HTML SHA-256 gate, raw_meta & 3.0.0)', script: 'scripts/test_quanti_hardening.mjs' },
   { name: 'fact-check ESM/CLI parity, Excel on-demand 1-based header-row & chart perf', script: 'scripts/test_fact_check_esm_and_excel.mjs' },
   { name: 'Python stats templates (_common exact Student-t CDF & constant-column robust VIF)', script: 'scripts/test_stats_templates.py', runner: process.env.QUANTI_PYTHON || 'python3' },
   { name: 'quanti property tests (Classes 10-15: CSV, numeric/TZ, Python t/VIF, assembly/HTML tamper, raw_meta, charts)', script: 'scripts/test_quanti_properties.mjs' },

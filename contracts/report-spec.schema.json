@@ -192,7 +192,7 @@
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["view_id", "type", "title", "reading_guide", "result_refs", "source", "denominator", "data_ref"],
+              "required": ["view_id", "type", "title", "result_refs", "source", "denominator", "data_ref"],
               "properties": {
                 "view_id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
                 "type": {
@@ -208,14 +208,19 @@
                 "title": { "type": "string", "minLength": 1 },
                 "subtitle": { "type": "string" },
                 "reading_guide": {
-                  "type": "object",
-                  "required": ["focus", "comparison", "signal"],
-                  "properties": {
-                    "focus": { "type": "string", "minLength": 1 },
-                    "comparison": { "type": "string", "minLength": 1 },
-                    "signal": { "type": "string", "minLength": 1 }
-                  },
-                  "additionalProperties": false
+                  "oneOf": [
+                    { "type": "string", "minLength": 1 },
+                    {
+                      "type": "object",
+                      "required": ["focus", "comparison", "signal"],
+                      "properties": {
+                        "focus": { "type": "string", "minLength": 1 },
+                        "comparison": { "type": "string", "minLength": 1 },
+                        "signal": { "type": "string", "minLength": 1 }
+                      },
+                      "additionalProperties": false
+                    }
+                  ]
                 },
                 "result_refs": {
                   "type": "array",

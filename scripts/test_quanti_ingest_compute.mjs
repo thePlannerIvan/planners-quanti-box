@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -809,6 +810,283 @@ wb.save(${JSON.stringify(xlsxPath)})
     const resDoc = JSON.parse(fs.readFileSync(path.join(runDir, 'analysis-results.json'), 'utf8'));
     assert.equal(resDoc.results['top-vs-bottom-median-gap'].value, 10000);
     assert.equal((await runQuanti(['compute', '--verify', '--run-dir', runDir])).status, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Slice 6A (Wave 1 T-01): normalize unifies record_id primary key, mirrors row_id for compat, inherits clean upstream record_id, and isolates dirty duplicate record_id', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-t01-recid-'));
+  try {
+    // 1. Raw CSV without record_id -> deterministic record_id minted, row_id mirrored, manifest registers primary_key="record_id"
+    const rawCsv = path.join(tmp, 'raw.csv');
+    fs.writeFileSync(rawCsv, 'brand,gmv\nBrandA,1.2万\nBrandB,8千\n', 'utf8');
+    const out1 = path.join(tmp, 'r1', 'analysis-dataset.jsonl');
+    const manifest1 = path.join(tmp, 'r1', 'dataset-manifest.json');
+    const res1 = await runQuanti([
+      'normalize', rawCsv,
+      '--output', out1,
+      '--manifest', manifest1,
+      '--provenance', 'source',
+    ]);
+    assert.equal(res1.status, 0, `raw normalize failed: ${res1.stderr}`);
+    const rows1 = fs.readFileSync(out1, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(rows1.length, 2);
+    for (const r of rows1) {
+      assert.match(r.record_id, /^r_[a-f0-9]{16}$/, `generated record_id must match r_<16hex>, got ${r.record_id}`);
+      assert.equal(r.row_id, r.record_id, 'row_id must mirror canonical record_id during Wave 1 compat');
+    }
+    assert.equal(new Set(rows1.map((r) => r.record_id)).size, 2);
+
+    // Deterministic re-run emits identical record_ids
+    const out1b = path.join(tmp, 'r1b', 'analysis-dataset.jsonl');
+    assert.equal((await runQuanti(['normalize', rawCsv, '--output', out1b, '--provenance', 'source'])).status, 0);
+    const rows1b = fs.readFileSync(out1b, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(rows1b.map((r) => r.record_id), rows1.map((r) => r.record_id));
+
+    const m1 = JSON.parse(fs.readFileSync(manifest1, 'utf8'));
+    assert.equal(m1.primary_key, 'record_id');
+    assert.equal(m1.tables[0].primary_key, 'record_id');
+    assert.equal(m1.tables[0].primary_key_source, 'generated');
+    assert.equal(m1.tables[0].legacy_row_id_mirror, true);
+
+    // 2. Upstream analysis-dataset JSONL with clean unique record_id (including numeric-looking string) -> inherited verbatim as string
+    const upJsonl = path.join(tmp, 'upstream-analysis-dataset.jsonl');
+    fs.writeFileSync(upJsonl, [
+      JSON.stringify({ record_id: 'srcA__c001', brand: 'BrandA', gmv: '1.2万' }),
+      JSON.stringify({ record_id: '20260301', brand: 'BrandB', gmv: '8千' }),
+    ].join('\n') + '\n', 'utf8');
+    const out2 = path.join(tmp, 'r2', 'analysis-dataset.jsonl');
+    const manifest2 = path.join(tmp, 'r2', 'dataset-manifest.json');
+    const res2 = await runQuanti([
+      'normalize', upJsonl,
+      '--output', out2,
+      '--manifest', manifest2,
+      '--provenance', 'source',
+    ]);
+    assert.equal(res2.status, 0, `upstream jsonl normalize failed: ${res2.stderr}`);
+    const rows2 = fs.readFileSync(out2, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(rows2.map((r) => r.record_id), ['srcA__c001', '20260301']);
+    assert.deepEqual(rows2.map((r) => r.row_id), ['srcA__c001', '20260301']);
+    assert.equal(typeof rows2[1].record_id, 'string', 'numeric-looking record_id must stay string, never coerced');
+    const m2 = JSON.parse(fs.readFileSync(manifest2, 'utf8'));
+    assert.equal(m2.primary_key, 'record_id');
+    assert.equal(m2.tables[0].primary_key, 'record_id');
+    assert.equal(m2.tables[0].primary_key_source, 'inherited');
+    assert.equal(m2.tables[0].legacy_row_id_mirror, true);
+
+    // 3. Dirty CSV with duplicate record_id column -> isolated to source_record_id, system record_id minted cleanly, --entity-key record_id deduplicates via source_record_id
+    const dirtyIdCsv = path.join(tmp, 'dirty_record_id.csv');
+    fs.writeFileSync(dirtyIdCsv, 'record_id,brand,gmv\ndup-1,BrandA,100\ndup-1,BrandB,200\nu-3,BrandA,300\n', 'utf8');
+    const out3 = path.join(tmp, 'r3', 'analysis-dataset.jsonl');
+    const manifest3 = path.join(tmp, 'r3', 'dataset-manifest.json');
+    const res3 = await runQuanti([
+      'normalize', dirtyIdCsv,
+      '--output', out3,
+      '--manifest', manifest3,
+      '--entity-key', 'record_id',
+      '--dedup-policy', 'keep-first',
+      '--provenance', 'source',
+    ]);
+    assert.equal(res3.status, 0, `dirty record_id normalize failed: ${res3.stderr}`);
+    const rows3 = fs.readFileSync(out3, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(new Set(rows3.map((r) => r.record_id)).size, 3);
+    for (const r of rows3) {
+      assert.match(r.record_id, /^r_[a-f0-9]{16}$/);
+      assert.equal(r.row_id, r.record_id);
+    }
+    assert.deepEqual(rows3.map((r) => r.source_record_id), ['dup-1', 'dup-1', 'u-3']);
+    assert.equal(rows3.filter((r) => r.canonical_sample).length, 2);
+    assert.equal(rows3.filter((r) => r.duplicate_entity).length, 2);
+    const m3 = JSON.parse(fs.readFileSync(manifest3, 'utf8'));
+    assert.equal(m3.tables[0].primary_key_source, 'generated');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Slice 6B (Wave 1 T-01): normalize --inputs-config supports repaired_from dirty-data lineage without adding a 4th provenance enum and rejects invalid/excluded configurations', async () => {
+  const sha256File = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-t01-repaired-'));
+  try {
+    const rawDir = path.join(tmp, 'raw');
+    const workDir = path.join(tmp, 'work');
+    const runDir = path.join(tmp, 'run');
+    fs.mkdirSync(rawDir, { recursive: true });
+    fs.mkdirSync(workDir, { recursive: true });
+
+    const dirtyRaw = path.join(rawDir, 'untouched_dirty.tsv');
+    const repairedCsv = path.join(workDir, 'repaired.csv');
+    const repairScript = path.join(workDir, 'repair_export.py');
+    const repairLog = path.join(workDir, 'repair-log.md');
+
+    fs.writeFileSync(dirtyRaw, 'brand\tgmv\nBrandA\t1.2万\nbrand\tgmv\nBrandB\t8千\n', 'utf8');
+    fs.writeFileSync(repairedCsv, 'brand,gmv\nBrandA,1.2万\nBrandB,8千\n', 'utf8');
+    fs.writeFileSync(repairScript, '# deterministic repair script\nprint("repaired 1 duplicate header row")\n', 'utf8');
+    fs.writeFileSync(repairLog, '# Repair Log\n\n- Dropped repeated stitched header at physical line 3.\n- Kept 2 logical rows intact.\n', 'utf8');
+
+    const cfgPath = path.join(tmp, 'inputs-repaired.json');
+    fs.writeFileSync(cfgPath, JSON.stringify([
+      {
+        path: 'work/repaired.csv',
+        source_id: 'src-dirty-export',
+        table_id: 'observations',
+        observation_unit: 'record',
+        kind: 'workbook',
+        role: '原始脏导出表格（经确定性脚本修复重复表头）',
+        provenance: 'source',
+        coverage: 'full',
+        repaired_from: {
+          path: 'raw/untouched_dirty.tsv',
+          script: 'work/repair_export.py',
+          log: 'work/repair-log.md',
+          summary: '移除拼接重复表头行并转为标准 UTF-8 CSV',
+        },
+      },
+    ], null, 2), 'utf8');
+
+    const outJsonl = path.join(runDir, 'analysis-dataset.jsonl');
+    const manifestPath = path.join(runDir, 'dataset-manifest.json');
+    const siPath = path.join(runDir, 'source-index.json');
+    const res = await runQuanti([
+      'normalize',
+      '--inputs-config', cfgPath,
+      '--output', outJsonl,
+      '--manifest', manifestPath,
+      '--source-index', siPath,
+    ], { cwd: tmp });
+    assert.equal(res.status, 0, `repaired_from normalize failed:\n${res.stderr}\n${res.stdout}`);
+
+    // Normalized rows come from repaired.csv
+    const rows = fs.readFileSync(outJsonl, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].gmv, 12000);
+    assert.equal(rows[1].gmv, 8000);
+
+    // source-index.json locks untouched dirty original in origin with provenance="source" + raw SHA-256 (NEVER excluded, NO 4th enum)
+    const siDoc = JSON.parse(fs.readFileSync(siPath, 'utf8'));
+    assert.equal(siDoc.contract_version, 'source-index/3.0.0');
+    const entry = siDoc.sources.find((s) => s.source_id === 'src-dirty-export');
+    assert.ok(entry);
+    assert.equal(entry.provenance, 'source');
+    assert.equal(entry.coverage.status, 'full');
+    const resolvedOrigin = fs.realpathSync(path.resolve(path.dirname(siPath), siDoc.source_root, entry.origin.path));
+    assert.equal(resolvedOrigin, fs.realpathSync(dirtyRaw), 'origin.path MUST lock untouched dirty original file, not repaired working copy');
+    assert.equal(entry.origin.sha256, sha256File(dirtyRaw), 'origin.sha256 MUST equal untouched dirty original SHA-256');
+    assert.equal(entry.audit_layer.derived_from_sha256, sha256File(dirtyRaw));
+    assert.equal(entry.audit_layer.snapshot_sha256, sha256File(repairedCsv), 'snapshot_sha256 must bind repaired working file');
+    assert.equal(entry.audit_layer.anchor_marks, null, 'repaired_from MUST NOT cram JSON into audit_layer.anchor_marks');
+    assert.match(entry.audit_layer.method, /repaired_from:\s*移除拼接重复表头行并转为标准 UTF-8 CSV/);
+
+    assert.ok(Array.isArray(entry.audit_layer.analysis_artifacts), 'repaired_from MUST record artifacts in audit_layer.analysis_artifacts[]');
+    const byRole = new Map(entry.audit_layer.analysis_artifacts.map((a) => [a.role, a]));
+    assert.equal(byRole.get('repaired_working_file')?.sha256, sha256File(repairedCsv));
+    assert.equal(byRole.get('repair_script')?.sha256, sha256File(repairScript));
+    assert.equal(byRole.get('repair_log')?.sha256, sha256File(repairLog));
+    const anchorKinds = new Set((entry.anchors ?? []).map((a) => a.kind));
+    assert.ok(anchorKinds.has('repaired-working-file') && anchorKinds.has('repair-script') && anchorKinds.has('repair-log'));
+
+    // Must pass unmodified planners-fact-check strict-files validation!
+    const fcVal = await invokeFactCheck(['ledger', 'validate', siPath, '--strict-files']);
+    assert.equal(fcVal.status, 0, `fact-check validate failed on repaired_from ledger:\n${fcVal.stdout}\n${fcVal.stderr}`);
+
+    // dataset-manifest.json records repaired_from hashes cleanly
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    assert.equal(manifest.inputs[0].repaired_from.sha256, sha256File(dirtyRaw));
+    assert.equal(manifest.inputs[0].repaired_from.script_sha256, sha256File(repairScript));
+    assert.equal(manifest.inputs[0].repaired_from.log_sha256, sha256File(repairLog));
+
+    // Negative cases rejected fail-fast by normalize:
+    const badCases = [
+      ['missing log field', [{ path: 'work/repaired.csv', source_id: 'b1', provenance: 'source', coverage: 'full', repaired_from: { path: 'raw/untouched_dirty.tsv', script: 'work/repair_export.py', summary: 'fix' } }]],
+      ['missing repair script on disk', [{ path: 'work/repaired.csv', source_id: 'b2', provenance: 'source', coverage: 'full', repaired_from: { path: 'raw/untouched_dirty.tsv', script: 'work/missing.py', log: 'work/repair-log.md', summary: 'fix' } }]],
+      ['missing raw original on disk', [{ path: 'work/repaired.csv', source_id: 'b3', provenance: 'source', coverage: 'full', repaired_from: { path: 'raw/missing_raw.tsv', script: 'work/repair_export.py', log: 'work/repair-log.md', summary: 'fix' } }]],
+      ['in-place edit raw === working', [{ path: 'work/repaired.csv', source_id: 'b4', provenance: 'source', coverage: 'full', repaired_from: { path: 'work/repaired.csv', script: 'work/repair_export.py', log: 'work/repair-log.md', summary: 'fix' } }]],
+      ['4th provenance enum rejected', [{ path: 'work/repaired.csv', source_id: 'b5', provenance: 'repaired_source', coverage: 'full', repaired_from: { path: 'raw/untouched_dirty.tsv', script: 'work/repair_export.py', log: 'work/repair-log.md', summary: 'fix' } }]],
+      ['excluded coverage on repaired_from rejected', [{ path: 'work/repaired.csv', source_id: 'b6', provenance: 'source', coverage: 'excluded', reason: '脏文件', impact: '无', repaired_from: { path: 'raw/untouched_dirty.tsv', script: 'work/repair_export.py', log: 'work/repair-log.md', summary: 'fix' } }]],
+      ['sibling excluded entry for same dirty raw rejected', [
+        { path: 'work/repaired.csv', source_id: 'b7-clean', provenance: 'source', coverage: 'full', repaired_from: { path: 'raw/untouched_dirty.tsv', script: 'work/repair_export.py', log: 'work/repair-log.md', summary: 'fix' } },
+        { path: 'raw/untouched_dirty.tsv', source_id: 'b7-raw-excl', provenance: 'source', coverage: 'excluded', reason: '已由修复版替代', impact: '无' },
+      ]],
+    ];
+    for (const [label, cfg] of badCases) {
+      const badCfg = path.join(tmp, `bad-${label.replace(/[^a-z0-9]/gi, '_')}.json`);
+      fs.writeFileSync(badCfg, JSON.stringify(cfg, null, 2), 'utf8');
+      const r = await runQuanti(['normalize', '--inputs-config', badCfg, '--output', path.join(tmp, 'bad-out', 'a.jsonl')], { cwd: tmp });
+      assert.notEqual(r.status, 0, `expected failure for ${label}, but normalize succeeded:\n${r.stdout}`);
+    }
+
+    // Empty 0-byte repair-log.md also rejected
+    const emptyLog = path.join(workDir, 'empty-log.md');
+    fs.writeFileSync(emptyLog, '   \n', 'utf8');
+    const emptyLogCfg = path.join(tmp, 'bad-empty-log.json');
+    fs.writeFileSync(emptyLogCfg, JSON.stringify([{
+      path: 'work/repaired.csv',
+      source_id: 'b8',
+      provenance: 'source',
+      coverage: 'full',
+      repaired_from: { path: 'raw/untouched_dirty.tsv', script: 'work/repair_export.py', log: 'work/empty-log.md', summary: 'fix' },
+    }]), 'utf8');
+    const rEmpty = await runQuanti(['normalize', '--inputs-config', emptyLogCfg, '--output', path.join(tmp, 'bad-out-empty', 'a.jsonl')], { cwd: tmp });
+    assert.notEqual(rEmpty.status, 0, 'empty repair-log.md MUST be rejected');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Slice 6C: normalize blocks realpathSync in-place overwrite of active inputs/symlinks and emits analysis-dataset.jsonl by default in single-table dir mode (+ --out-dataset)', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-overwrite-guard-'));
+  try {
+    const dataDir = path.join(tmp, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    const inJsonl = path.join(dataDir, 'input.jsonl');
+    const origContent = '{"brand":"BrandA","gmv":1200}\n{"brand":"BrandB","gmv":800}\n';
+    fs.writeFileSync(inJsonl, origContent, 'utf8');
+
+    // 1. Direct in-place overwrite MUST fail and leave input file byte-identical
+    const rDirect = await runQuanti(['normalize', inJsonl, '--output', inJsonl, '--provenance', 'source']);
+    assert.notEqual(rDirect.status, 0, 'direct in-place overwrite MUST be rejected');
+    assert.match(rDirect.stderr, /原地覆写|不可变|overwrite/i);
+    assert.equal(fs.readFileSync(inJsonl, 'utf8'), origContent, 'input file must stay untouched after rejected overwrite');
+
+    // 2. File symlink in-place overwrite MUST fail via realpathSync
+    const fileSym = path.join(tmp, 'alias.jsonl');
+    fs.symlinkSync(inJsonl, fileSym);
+    const rFileSym = await runQuanti(['normalize', inJsonl, '--output', fileSym, '--provenance', 'source']);
+    assert.notEqual(rFileSym.status, 0, 'symlinked file overwrite MUST be rejected via realpathSync');
+    assert.equal(fs.readFileSync(inJsonl, 'utf8'), origContent);
+
+    // 3. Directory symlink in-place overwrite MUST fail via realpathSync
+    const dirSym = path.join(tmp, 'data-link');
+    fs.symlinkSync(dataDir, dirSym);
+    const rDirSym = await runQuanti(['normalize', inJsonl, '--output', path.join(dirSym, 'input.jsonl'), '--provenance', 'source']);
+    assert.notEqual(rDirSym.status, 0, 'symlinked dir overwrite MUST be rejected via realpathSync');
+    assert.equal(fs.readFileSync(inJsonl, 'utf8'), origContent);
+
+    // 4. Directory output mode with default single table emits analysis-dataset.jsonl
+    const dirOutDefault = path.join(tmp, 'run-default-dir');
+    const rDefaultDir = await runQuanti(['normalize', inJsonl, '--output', dirOutDefault, '--provenance', 'source']);
+    assert.equal(rDefaultDir.status, 0, `single-table dir mode failed:\n${rDefaultDir.stderr}\n${rDefaultDir.stdout}`);
+    assert.equal(fs.existsSync(path.join(dirOutDefault, 'analysis-dataset.jsonl')), true, 'default single-table dir output must emit analysis-dataset.jsonl');
+    const outDefaultJson = JSON.parse(rDefaultDir.stdout);
+    assert.equal(outDefaultJson.tables[0].path, 'analysis-dataset.jsonl');
+
+    // 5. Directory output mode with explicit custom --table-id preserves normalized-<table_id>.jsonl backward compat
+    const dirOutCustom = path.join(tmp, 'run-custom-table');
+    const rCustomDir = await runQuanti(['normalize', inJsonl, '--output', dirOutCustom, '--table-id', 'orders', '--provenance', 'source']);
+    assert.equal(rCustomDir.status, 0, `custom table-id dir mode failed:\n${rCustomDir.stderr}\n${rCustomDir.stdout}`);
+    assert.equal(fs.existsSync(path.join(dirOutCustom, 'normalized-orders.jsonl')), true, 'explicit --table-id dir output must emit normalized-orders.jsonl');
+
+    // 6. Explicit --out-dataset alias works cleanly & --help documents analysis-dataset.jsonl and --out-dataset
+    const outDatasetPath = path.join(tmp, 'run-alias', 'analysis-dataset.jsonl');
+    const rAlias = await runQuanti(['normalize', inJsonl, '--out-dataset', outDatasetPath, '--provenance', 'source']);
+    assert.equal(rAlias.status, 0, `--out-dataset alias failed:\n${rAlias.stderr}\n${rAlias.stdout}`);
+    assert.equal(fs.existsSync(outDatasetPath), true);
+
+    const helpRes = await runQuanti(['normalize', '--help']);
+    assert.equal(helpRes.status, 0);
+    assert.match(helpRes.stdout, /--out-dataset/, 'normalize --help must document --out-dataset');
+    assert.match(helpRes.stdout, /analysis-dataset\.jsonl/, 'normalize --help must document analysis-dataset.jsonl');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

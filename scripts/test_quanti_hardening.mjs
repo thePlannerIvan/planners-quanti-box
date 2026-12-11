@@ -923,3 +923,227 @@ test('Slice 5: cross-box evidence_role reconciliation (accepts all Quali roles, 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('Slice 6 (Wave 1 T-01): check verifies repaired_from E2E integrity and blocks missing raw/script/log, hash drift, and excluded/unread raw origins', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-t01-check-repaired-'));
+  try {
+    const rawDir = path.join(tmp, 'raw');
+    const workDir = path.join(tmp, 'work');
+    const runDir = path.join(tmp, 'run');
+    fs.mkdirSync(rawDir, { recursive: true });
+    fs.mkdirSync(workDir, { recursive: true });
+    fs.mkdirSync(path.join(runDir, 'work'), { recursive: true });
+
+    const dirtyRaw = path.join(rawDir, 'dirty_channels.tsv');
+    const repairedCsv = path.join(workDir, 'repaired_channels.csv');
+    const repairScript = path.join(workDir, 'repair_channels.py');
+    const repairLog = path.join(workDir, 'repair-log.md');
+
+    const dirtyRawOrig = 'channel\tnotes\tengagement\nA\t95\t720\nchannel\tnotes\tengagement\nB\t18\t1500\n';
+    const repairedCsvOrig = 'channel,notes,engagement\nA,95,720\nB,18,1500\n';
+    const repairScriptOrig = '# deterministic repair\nprint("removed duplicate header at line 3")\n';
+    const repairLogOrig = '# Repair Log\n\n- Line 3 duplicate stitched header removed.\n- Row count preserved: 2.\n';
+
+    fs.writeFileSync(dirtyRaw, dirtyRawOrig, 'utf8');
+    fs.writeFileSync(repairedCsv, repairedCsvOrig, 'utf8');
+    fs.writeFileSync(repairScript, repairScriptOrig, 'utf8');
+    fs.writeFileSync(repairLog, repairLogOrig, 'utf8');
+
+    // 1. Inspect repaired working copy
+    const profilePath = path.join(runDir, 'data-profile.json');
+    assert.equal((await runQuanti(['inspect', repairedCsv, '--output', profilePath], { cwd: tmp })).status, 0);
+    const prof = JSON.parse(fs.readFileSync(profilePath, 'utf8'));
+
+    // 2. Normalize with --inputs-config repaired_from
+    const cfgPath = path.join(tmp, 'inputs-repaired.json');
+    fs.writeFileSync(cfgPath, JSON.stringify([
+      {
+        path: 'work/repaired_channels.csv',
+        source_id: 'src-dirty-channels',
+        table_id: 'observations',
+        kind: 'workbook',
+        role: '渠道表现脏导出（经确定性脚本修复拼接表头）',
+        provenance: 'source',
+        coverage: 'full',
+        repaired_from: {
+          path: 'raw/dirty_channels.tsv',
+          script: 'work/repair_channels.py',
+          log: 'work/repair-log.md',
+          summary: '移除拼接重复表头并转标准 CSV',
+        },
+      },
+    ], null, 2), 'utf8');
+
+    const normRes = await runQuanti([
+      'normalize',
+      '--inputs-config', cfgPath,
+      '--output', path.join(runDir, 'analysis-dataset.jsonl'),
+      '--manifest', path.join(runDir, 'dataset-manifest.json'),
+      '--source-index', path.join(runDir, 'source-index.json'),
+      '--source-snapshot', prof.snapshot.sha256,
+    ], { cwd: tmp });
+    assert.equal(normRes.status, 0, `normalize failed:\n${normRes.stderr}\n${normRes.stdout}`);
+
+    // 3. Plan + Compute + Render (standard tier)
+    const fx = (n) => path.join(ROOT, 'evals', 'fixtures', n);
+    const plan = JSON.parse(fs.readFileSync(fx('smoke-plan.json'), 'utf8'));
+    plan.tier = 'standard';
+    fs.writeFileSync(path.join(runDir, 'plan.json'), JSON.stringify(plan, null, 2), 'utf8');
+
+    const smokeResults = JSON.parse(fs.readFileSync(fx('smoke-analysis-results.json'), 'utf8'));
+    const calcScript = path.join(runDir, 'work', 'calc.mjs');
+    fs.writeFileSync(
+      calcScript,
+      `import fs from 'node:fs';\nfs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({ schema_version: '3.1', input: { transformation_version: 'repaired-test-v1' }, results: ${JSON.stringify(smokeResults.results)} }, null, 2));\n`,
+      'utf8',
+    );
+    const compRes = await runQuanti(['compute', '--script', calcScript, '--run-dir', runDir], { cwd: tmp });
+    assert.equal(compRes.status, 0, `compute failed:\n${compRes.stderr}\n${compRes.stdout}`);
+
+    const spec = JSON.parse(fs.readFileSync(fx('smoke-report-spec.json'), 'utf8'));
+    spec.tier = 'standard';
+    fs.writeFileSync(path.join(runDir, 'report-spec.json'), JSON.stringify(spec, null, 2), 'utf8');
+    assert.equal((await runQuanti(['render', runDir], { cwd: tmp })).status, 0);
+
+    // Positive E2E: check --stage final passes AND registers verified_analysis (idempotent on second check)
+    const okFinal1 = await runQuanti(['check', runDir, '--stage', 'final', '--json'], { cwd: tmp });
+    assert.equal(okFinal1.status, 0, `repaired_from E2E final check failed:\n${okFinal1.stdout}\n${okFinal1.stderr}`);
+    const rep1 = JSON.parse(okFinal1.stdout);
+    assert.equal(rep1.valid, true);
+    assert.equal(rep1.handoff?.registered, true);
+    assert.equal(rep1.handoff?.provenance, 'verified_derived');
+    assert.ok(rep1.checks.some((c) => c.code === 'repaired_from_integrity' && c.ok === true));
+
+    const okFinal2 = await runQuanti(['check', runDir, '--stage', 'final', '--json'], { cwd: tmp });
+    assert.equal(okFinal2.status, 0, `repaired_from E2E second final check failed:\n${okFinal2.stdout}\n${okFinal2.stderr}`);
+
+    const siPath = path.join(runDir, 'source-index.json');
+    const siCleanText = fs.readFileSync(siPath, 'utf8');
+    const siCleanDoc = JSON.parse(siCleanText);
+    const repSrcEntry = siCleanDoc.sources.find((s) => s.source_id === 'src-dirty-channels');
+    assert.equal(repSrcEntry?.audit_layer?.anchor_marks, null, 'repaired_from MUST NOT cram JSON into anchor_marks');
+    assert.ok(Array.isArray(repSrcEntry?.audit_layer?.analysis_artifacts) && repSrcEntry.audit_layer.analysis_artifacts.length === 3);
+    const restoreAll = () => {
+      fs.writeFileSync(dirtyRaw, dirtyRawOrig, 'utf8');
+      fs.writeFileSync(repairedCsv, repairedCsvOrig, 'utf8');
+      fs.writeFileSync(repairScript, repairScriptOrig, 'utf8');
+      fs.writeFileSync(repairLog, repairLogOrig, 'utf8');
+      fs.writeFileSync(siPath, siCleanText, 'utf8');
+    };
+
+    // Negative 1: repair script mutated (hash drift) -> BLOCKED
+    fs.appendFileSync(repairScript, '\n# tampered after normalize\n', 'utf8');
+    const rScriptDrift = await runQuanti(['check', runDir, '--stage', 'preflight', '--json'], { cwd: tmp });
+    assert.equal(rScriptDrift.status, 1, 'mutated repair script MUST fail check');
+    assert.ok(JSON.parse(rScriptDrift.stdout).errors.some((e) => e.code === 'repaired_script_hash_mismatch'));
+    restoreAll();
+
+    // Negative 2: repair script deleted -> BLOCKED
+    fs.rmSync(repairScript);
+    const rScriptMiss = await runQuanti(['check', runDir, '--stage', 'preflight', '--json'], { cwd: tmp });
+    assert.equal(rScriptMiss.status, 1, 'deleted repair script MUST fail check');
+    assert.ok(JSON.parse(rScriptMiss.stdout).errors.some((e) => e.code === 'repaired_script_missing'));
+    restoreAll();
+
+    // Negative 3: repair-log.md mutated (hash drift) -> BLOCKED
+    fs.appendFileSync(repairLog, '\n- sneaky edit\n', 'utf8');
+    const rLogDrift = await runQuanti(['check', runDir, '--stage', 'preflight', '--json'], { cwd: tmp });
+    assert.equal(rLogDrift.status, 1, 'mutated repair-log.md MUST fail check');
+    assert.ok(JSON.parse(rLogDrift.stdout).errors.some((e) => e.code === 'repaired_log_hash_mismatch'));
+    restoreAll();
+
+    // Negative 4: repair-log.md deleted -> BLOCKED
+    fs.rmSync(repairLog);
+    const rLogMiss = await runQuanti(['check', runDir, '--stage', 'preflight', '--json'], { cwd: tmp });
+    assert.equal(rLogMiss.status, 1, 'deleted repair-log.md MUST fail check');
+    assert.ok(JSON.parse(rLogMiss.stdout).errors.some((e) => e.code === 'repaired_log_missing'));
+    restoreAll();
+
+    // Negative 5: untouched dirty raw original mutated (hash drift) -> BLOCKED
+    fs.appendFileSync(dirtyRaw, 'C\t10\t200\n', 'utf8');
+    const rRawDrift = await runQuanti(['check', runDir, '--stage', 'preflight', '--json'], { cwd: tmp });
+    assert.equal(rRawDrift.status, 1, 'mutated raw original MUST fail check');
+    assert.ok(JSON.parse(rRawDrift.stdout).errors.some((e) => e.code === 'repaired_origin_hash_mismatch'));
+    restoreAll();
+
+    // Negative 6: untouched dirty raw original deleted -> BLOCKED
+    fs.rmSync(dirtyRaw);
+    const rRawMiss = await runQuanti(['check', runDir, '--stage', 'preflight', '--json'], { cwd: tmp });
+    assert.equal(rRawMiss.status, 1, 'deleted raw original MUST fail check');
+    assert.ok(JSON.parse(rRawMiss.stdout).errors.some((e) => e.code === 'repaired_origin_missing'));
+    restoreAll();
+
+    // Negative 7: repaired working file mutated (hash drift) -> BLOCKED
+    fs.appendFileSync(repairedCsv, 'C,10,200\n', 'utf8');
+    const rWorkDrift = await runQuanti(['check', runDir, '--stage', 'preflight', '--json'], { cwd: tmp });
+    assert.equal(rWorkDrift.status, 1, 'mutated repaired working copy MUST fail check');
+    assert.ok(JSON.parse(rWorkDrift.stdout).errors.some((e) => e.code === 'repaired_working_file_hash_mismatch'));
+    restoreAll();
+
+    // Negative 8 & 9: erroneously marking raw original as excluded or unread (even after re-stamping source-index.json!) -> BLOCKED
+    for (const badStatus of ['excluded', 'unread']) {
+      const tamperedSi = JSON.parse(siCleanText);
+      // Remove self verified_analysis entry so stamp succeeds cleanly for the bad raw entry alone
+      tamperedSi.sources = tamperedSi.sources.filter((s) => s.audit_layer?.mode !== 'verified_analysis');
+      const sEntry = tamperedSi.sources.find((s) => s.source_id === 'src-dirty-channels');
+      // Add a separate sibling excluded/unread entry pointing to the dirty raw original while swapping origin to repaired working file
+      tamperedSi.sources.push({
+        source_id: `dirty-raw-${badStatus}`,
+        origin: { path: sEntry.origin.path, sha256: null },
+        kind: 'workbook',
+        provenance: 'source',
+        coverage: {
+          status: badStatus,
+          read_scope: null,
+          reason: '误把脏原件标为跳过',
+          impact_if_incomplete: '原件回源被阻断',
+          counts: null,
+        },
+        audit_layer: { mode: 'source_file', path: null, sha256: null, derived_from_sha256: null, snapshot_sha256: null, method: null, anchor_marks: null },
+      });
+      tamperedSi.index_sha256 = null;
+      fs.writeFileSync(siPath, JSON.stringify(tamperedSi, null, 2), 'utf8');
+      const st = await invokeFactCheck(['ledger', 'stamp', siPath, '--strict-files']);
+      assert.equal(st.status, 0, `stamp failed in negative setup (${badStatus}): ${st.stdout}\n${st.stderr}`);
+
+      const rExcl = await runQuanti(['check', runDir, '--stage', 'preflight', '--json'], { cwd: tmp });
+      assert.equal(rExcl.status, 1, `marking dirty raw as ${badStatus} MUST be blocked by check`);
+      assert.ok(
+        JSON.parse(rExcl.stdout).errors.some((e) => e.code === 'repaired_origin_marked_excluded' || e.code === 'repaired_origin_skipped_coverage'),
+        `expected repaired_origin_marked_excluded/skipped_coverage for ${badStatus}, got ${rExcl.stdout}`,
+      );
+      restoreAll();
+    }
+
+    // Negative 10: directly marking the repaired_from source itself as excluded -> BLOCKED
+    {
+      const tamperedSi = JSON.parse(siCleanText);
+      tamperedSi.sources = tamperedSi.sources.filter((s) => s.audit_layer?.mode !== 'verified_analysis');
+      const sEntry = tamperedSi.sources.find((s) => s.source_id === 'src-dirty-channels');
+      sEntry.origin.sha256 = null;
+      delete sEntry.origin.bytes;
+      sEntry.coverage = {
+        status: 'excluded',
+        read_scope: null,
+        reason: '误排除',
+        impact_if_incomplete: '原件被排除',
+        counts: null,
+      };
+      tamperedSi.index_sha256 = null;
+      fs.writeFileSync(siPath, JSON.stringify(tamperedSi, null, 2), 'utf8');
+      const st = await invokeFactCheck(['ledger', 'stamp', siPath, '--strict-files']);
+      assert.equal(st.status, 0, `stamp failed in direct excluded setup: ${st.stdout}\n${st.stderr}`);
+
+      const rDirectExcl = await runQuanti(['check', runDir, '--stage', 'preflight', '--json'], { cwd: tmp });
+      assert.equal(rDirectExcl.status, 1);
+      assert.ok(JSON.parse(rDirectExcl.stdout).errors.some((e) => e.code === 'repaired_origin_skipped_coverage'));
+      restoreAll();
+    }
+
+    // Sanity: restoring everything passes again!
+    const okAgain = await runQuanti(['check', runDir, '--stage', 'final', '--json'], { cwd: tmp });
+    assert.equal(okAgain.status, 0, `restored run should pass:\n${okAgain.stdout}\n${okAgain.stderr}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

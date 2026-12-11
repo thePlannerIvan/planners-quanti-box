@@ -6,6 +6,7 @@
   "properties": {
     "schema_version": { "enum": ["1.0", "2.0"] },
     "source_snapshot_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "primary_key": { "type": "string", "minLength": 1 },
     "dedup_policy": {
       "type": ["object", "null"],
       "additionalProperties": true
@@ -49,6 +50,9 @@
           "dropped_duplicate_rows": { "type": "integer", "minimum": 0 },
           "entity_key": { "type": ["string", "null"] },
           "dedup_policy": { "type": ["string", "null"] },
+          "primary_key": { "type": "string", "minLength": 1 },
+          "primary_key_source": { "enum": ["inherited", "generated", "mixed"] },
+          "legacy_row_id_mirror": { "type": "boolean" },
           "observation_unit": { "type": "string", "minLength": 1 },
           "columns": {
             "type": "array",
