@@ -16,8 +16,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cliFail, parseStrictArgs, strFlag } from './cli-args.mjs';
+import { evaluateClassificationAuditFile } from './classification-audit.mjs';
 import { verifyComputationTrace } from './compute-core.mjs';
 import { invokeFactCheck, resolveFactCheckCli } from './fact-check-client.mjs';
+import { isSubpath, resolveCanonicalPath, toPosix } from './io-utils.mjs';
+import { sha256 } from './json-hash.mjs';
 import { computeProvenanceCeiling, normalizeProvenance } from './provenance.mjs';
 import { extractChartValues, FORBIDDEN_POINT_KEYS } from './charts.mjs';
 import { checkJudgmentTitleConsistency } from './judgment-consistency.mjs';
@@ -56,15 +59,18 @@ const STALE_SELF_HANDOFF_CODES = new Set([
   'audit_layer_hash_mismatch',
 ]);
 
-function findSelfHandoffPrefixes(siDoc, siPath, runDir) {
+function isSelfHandoffEntry(s, siPath, runDir) {
+  if (s?.audit_layer?.mode !== 'verified_analysis') return false;
+  if (s.audit_layer.upstream_source_index) return false;
+  if (!s.audit_layer.path) return false;
   const siDir = path.dirname(siPath);
-  const expectedManifest = path.resolve(runDir, 'verified-analysis.json');
+  return path.resolve(siDir, s.audit_layer.path) === path.resolve(runDir, 'verified-analysis.json');
+}
+
+function findSelfHandoffPrefixes(siDoc, siPath, runDir) {
   const prefixes = new Set();
   (siDoc?.sources ?? []).forEach((s, idx) => {
-    if (s?.audit_layer?.mode !== 'verified_analysis') return;
-    if (s.audit_layer.upstream_source_index) return;
-    if (!s.audit_layer.path) return;
-    if (path.resolve(siDir, s.audit_layer.path) === expectedManifest) {
+    if (isSelfHandoffEntry(s, siPath, runDir)) {
       prefixes.add(`sources[${idx}](${s.source_id})`);
     }
   });
@@ -78,10 +84,6 @@ function isStaleSelfHandoffError(err, selfPrefixes) {
     if (msg.startsWith(prefix)) return true;
   }
   return false;
-}
-
-function toPosix(p) {
-  return p.split(path.sep).join('/');
 }
 
 function slugifySourceId(absPath) {
@@ -114,10 +116,6 @@ const CAUSAL_CLAIM_PATTERNS = [
 
 function isBlank(v) {
   return v === null || v === undefined || String(v).trim() === '';
-}
-
-function sha256(bufOrText) {
-  return crypto.createHash('sha256').update(bufOrText).digest('hex');
 }
 
 function isSkippedCoverage(status) {
@@ -399,10 +397,17 @@ async function validateSourceIndex(runDir, manifest, plan, options, record, warn
     record('source_index_valid', 'source-index.json conforms to source-index/3.0.0', true);
   }
 
-  // Gate 2b: Hard-block any active provenance="unverified_summary" (or legacy "summary") source!
-  const activeSummarySources = (siDoc.sources || []).filter(
-    (s) => !isSkippedCoverage(s.coverage?.status) && normalizeProvenance(s.provenance, { isVerifiedAnalysis: s.audit_layer?.mode === 'verified_analysis' }).value === 'unverified_summary',
-  );
+  // Gate 2b: Hard-block any active provenance="unverified_summary" (or legacy "summary" / upstream_provenance) source!
+  const activeSummarySources = (siDoc.sources || []).filter((s) => {
+    if (isSkippedCoverage(s.coverage?.status)) return false;
+    if (normalizeProvenance(s.provenance, { isVerifiedAnalysis: s.audit_layer?.mode === 'verified_analysis' }).value === 'unverified_summary') {
+      return true;
+    }
+    if (Array.isArray(s.audit_layer?.upstream_provenance)) {
+      return s.audit_layer.upstream_provenance.some((up) => normalizeProvenance(up).value === 'unverified_summary');
+    }
+    return false;
+  });
   record(
     'summary_provenance_forbidden',
     'no active provenance=unverified_summary sources used in formal analysis',
@@ -448,11 +453,10 @@ async function validateSourceIndex(runDir, manifest, plan, options, record, warn
 }
 
 function validateClassificationGate(runDir, plan, spec, manifest, record) {
-  const auditPath = path.join(runDir, 'classification-audit.json');
-  const hasAudit = fs.existsSync(auditPath);
-  if (!isClassificationTriggered(plan, hasAudit)) return;
+  const evalRes = evaluateClassificationAuditFile(runDir);
+  if (!isClassificationTriggered(plan, evalRes.exists)) return;
 
-  if (!hasAudit) {
+  if (!evalRes.exists) {
     record(
       'classification_audit_missing',
       'classification run has row-level classification-audit.json',
@@ -462,19 +466,26 @@ function validateClassificationGate(runDir, plan, spec, manifest, record) {
     return;
   }
 
-  let audit;
-  try {
-    audit = JSON.parse(fs.readFileSync(auditPath, 'utf8'));
-    loadAndValidateSchema(path.join(ROOT, 'contracts', 'classification-audit.schema.json'), audit, 'classification-audit.json');
-    record('classification_audit_schema', 'classification-audit.json schema', true);
-  } catch (err) {
-    record('classification_audit_schema', 'classification-audit.json schema', false, err.message);
+  if (!evalRes.schemaValid) {
+    record('classification_audit_schema', 'classification-audit.json schema', false, evalRes.schemaError);
     return;
   }
+  record('classification_audit_schema', 'classification-audit.json schema', true);
 
-  // Verify >= 2 distinct rounds (Round 1 & Round 2)
-  const roundNums = new Set(audit.review_rounds.map((r) => r.round));
-  const hasTwoDistinctRounds = roundNums.size >= 2 && roundNums.has(1) && roundNums.has(2);
+  const {
+    audit,
+    roundNums,
+    hasTwoDistinctRounds,
+    inconsistentRows,
+    finalRound,
+    finalAgreement,
+    threshold,
+    hasBaseline,
+    baselineComplete,
+    meetsAllThresholds,
+    passed: effectivePassed,
+  } = evalRes;
+
   record(
     'classification_two_rounds',
     'classification audit includes Round 1 and Round 2 semantic reviews',
@@ -482,20 +493,6 @@ function validateClassificationGate(runDir, plan, spec, manifest, record) {
     hasTwoDistinctRounds ? '' : `classification-audit.json 必须包含独立的第 1 轮与第 2 轮抽样复核（当前轮次：${[...roundNums].join(', ')}）`,
   );
 
-  // Verify row-level agreed boolean matches (initial_label === reviewed_label)
-  const inconsistentRows = [];
-  for (const round of audit.review_rounds) {
-    for (const row of round.sampled_rows) {
-      const sampleKey = row.record_id ?? row.row_id;
-      if (row.record_id && row.row_id && row.record_id !== row.row_id) {
-        inconsistentRows.push(`round${round.round}:${sampleKey} (record_id=${row.record_id} 与 row_id=${row.row_id} 不一致)`);
-      }
-      const expectedAgreed = row.initial_label === row.reviewed_label;
-      if (row.agreed !== expectedAgreed) {
-        inconsistentRows.push(`round${round.round}:${sampleKey} (${row.initial_label} vs ${row.reviewed_label}, agreed=${row.agreed})`);
-      }
-    }
-  }
   record(
     'classification_row_consistency',
     'classification sampled_rows agreed flags match initial vs reviewed labels',
@@ -523,45 +520,24 @@ function validateClassificationGate(runDir, plan, spec, manifest, record) {
     );
   }
 
-  // Compute Round 2 (highest round) agreement rate vs threshold
-  const sortedRounds = [...audit.review_rounds].sort((a, b) => a.round - b.round);
-  const finalRound = sortedRounds.at(-1);
-  const agreedCount = finalRound.sampled_rows.filter((r) => r.agreed).length;
-  const finalAgreement = finalRound.sampled_rows.length > 0 ? agreedCount / finalRound.sampled_rows.length : 0;
-  const threshold = audit.agreement_threshold ?? 0.85;
-  const roundThresholdMet = hasTwoDistinctRounds && finalAgreement >= threshold;
-
-  // Baseline blind alignment check (when has_baseline === true)
-  let baselinePassed = true;
-  if (audit.baseline_alignment?.has_baseline === true) {
-    const ba = audit.baseline_alignment;
-    const hasMatrix = ba.confusion_matrix && (
-      (Array.isArray(ba.confusion_matrix) && ba.confusion_matrix.length > 0)
-      || (typeof ba.confusion_matrix === 'object' && Object.keys(ba.confusion_matrix).length > 0)
-    );
-    const hasRates = typeof ba.agreement_rate === 'number' && typeof ba.threshold === 'number';
+  if (hasBaseline) {
     record(
       'classification_baseline_complete',
       'baseline alignment provides confusion_matrix, agreement_rate, and threshold',
-      Boolean(hasMatrix && hasRates),
-      hasMatrix && hasRates ? '' : '声明存在 baseline 时必须提供非空 confusion_matrix、agreement_rate 与 threshold',
+      baselineComplete,
+      baselineComplete ? '' : '声明存在 baseline 时必须提供非空 confusion_matrix、agreement_rate 与 threshold',
     );
-    if (!hasMatrix || !hasRates || ba.passed === false || ba.agreement_rate < ba.threshold) {
-      baselinePassed = false;
-    }
   }
 
-  const meetsAllThresholds = roundThresholdMet && baselinePassed;
   if (audit.status === 'passed' && !meetsAllThresholds) {
     record(
       'classification_audit_status_overclaimed',
       'classification audit status=passed matches measured agreement & baseline thresholds',
       false,
-      `classification-audit.json 宣称 status="passed"，但第 ${finalRound.round} 轮一致率 ${(finalAgreement * 100).toFixed(1)}% < 门槛 ${(threshold * 100).toFixed(1)}% 或基线盲对齐未通过；必须改为 exploratory 并将相关判断锁定为 exploratory`,
+      `classification-audit.json 宣称 status="passed"，但第 ${finalRound.round} 轮一致率 ${(finalAgreement * 100).toFixed(1)}% < 门槛 ${(threshold * 100).toFixed(1)}% 、行级标签自洽失败或基线盲对齐未通过；必须改为 exploratory 并将相关判断锁定为 exploratory`,
     );
   }
 
-  const effectivePassed = audit.status === 'passed' && meetsAllThresholds;
   if (!effectivePassed && spec?.judgments) {
     const violations = [];
     for (const j of spec.judgments) {
@@ -637,7 +613,52 @@ async function ensureQuickSourceIndex(runDir, profile, plan, quickProvenance, fa
   return true;
 }
 
-async function registerVerifiedAnalysisHandoff(runDir, profile, plan, spec, options, record) {
+function resolveHandoffDatasetArtifact(runDir, results, manifest, warnings) {
+  const ed = results?.computation_trace?.enriched_dataset;
+  if (ed && typeof ed === 'object' && typeof ed.path === 'string' && ed.path.trim()) {
+    const absPath = path.resolve(runDir, ed.path);
+    const canonRunDir = resolveCanonicalPath(runDir);
+    const canonPath = resolveCanonicalPath(absPath);
+    if (isSubpath(canonPath, canonRunDir) && fs.existsSync(absPath) && fs.statSync(absPath).isFile()) {
+      return {
+        role: 'analysis_dataset',
+        path: toPosix(path.relative(runDir, absPath)),
+        sha256: sha256FileSync(absPath),
+        row_count: ed.row_count,
+        derived_columns: Array.isArray(ed.derived_columns) ? [...ed.derived_columns] : [],
+        exploratory_columns: Array.isArray(ed.exploratory_columns) ? [...ed.exploratory_columns] : [],
+      };
+    }
+  }
+
+  const tables = Array.isArray(manifest?.tables) ? manifest.tables : [];
+  if (tables.length === 1) {
+    const tbl = tables[0];
+    if (tbl && typeof tbl.path === 'string' && tbl.path.trim()) {
+      const absPath = path.resolve(runDir, tbl.path);
+      const canonRunDir = resolveCanonicalPath(runDir);
+      const canonPath = resolveCanonicalPath(absPath);
+      if (isSubpath(canonPath, canonRunDir) && fs.existsSync(absPath) && fs.statSync(absPath).isFile()) {
+        return {
+          role: 'analysis_dataset',
+          path: toPosix(path.relative(runDir, absPath)),
+          sha256: sha256FileSync(absPath),
+          row_count: tbl.row_count,
+          derived_columns: [],
+          exploratory_columns: [],
+        };
+      }
+    }
+  } else if (tables.length > 1) {
+    const tableIds = tables.map((t) => t?.table_id).filter(Boolean).join(', ');
+    warnings?.push(
+      `多表规范化运行（${tableIds}）未写出 computation_trace.enriched_dataset，verified-analysis.json 已省略 analysis_dataset（如需向定性箱交接单一宽表，请在 compute 时指定 --base-table <table_id> 并写出 QUANTI_DERIVED_OUT）`,
+    );
+  }
+  return null;
+}
+
+async function registerVerifiedAnalysisHandoff(runDir, { profile, plan, spec, results, manifest }, options, record, warnings) {
   const siPath = path.join(runDir, 'source-index.json');
   const hasSi = fs.existsSync(siPath);
   if (!hasSi && !options.registerHandoff) {
@@ -673,23 +694,57 @@ async function registerVerifiedAnalysisHandoff(runDir, profile, plan, spec, opti
   const verifiedSourceId = `quanti-${safeCtx}`;
 
   const activeUpstreamSources = (siDoc.sources || []).filter(
-    (s) => s.source_id !== verifiedSourceId && !isSkippedCoverage(s.coverage?.status),
+    (s) => s.source_id !== verifiedSourceId && !isSelfHandoffEntry(s, siPath, runDir) && !isSkippedCoverage(s.coverage?.status),
   );
   const derivedFromSources = activeUpstreamSources.map((s) => s.source_id);
-  const activeProvs = activeUpstreamSources
-    .filter((s) => s.provenance)
-    .map((s) => s.provenance);
+  const activeProvs = [];
+  for (const s of activeUpstreamSources) {
+    if (s.provenance) activeProvs.push(s.provenance);
+    if (Array.isArray(s.audit_layer?.upstream_provenance)) {
+      for (const up of s.audit_layer.upstream_provenance) {
+        if (up) activeProvs.push(up);
+      }
+    }
+  }
   const inheritedProvenance = computeProvenanceCeiling(activeProvs);
   if (!derivedFromSources.length || !inheritedProvenance) {
     record('verified_analysis_handoff_failed', 'compute upstream provenance ceiling for verified_analysis', false, 'source-index.json 缺少合法可读上游来源');
     return null;
   }
 
+  // If plan.context_id changed, prune stale prior self-handoff entries under old source_id before re-registering
+  const staleSelfIds = new Set(
+    (siDoc.sources || [])
+      .filter((s) => s.source_id !== verifiedSourceId && isSelfHandoffEntry(s, siPath, runDir))
+      .map((s) => s.source_id),
+  );
+  if (staleSelfIds.size > 0) {
+    siDoc.sources = (siDoc.sources || []).filter((s) => !staleSelfIds.has(s.source_id));
+    siDoc.index_sha256 = null;
+    fs.writeFileSync(siPath, `${JSON.stringify(siDoc, null, 2)}\n`, 'utf8');
+  }
+
   const manifestPath = path.join(runDir, 'verified-analysis.json');
+  const datasetArtifact = resolveHandoffDatasetArtifact(runDir, results, manifest, warnings);
   const analysisArtifacts = [
-    { role: 'analysis_results', path: 'analysis-results.json' },
-    { role: 'report_markdown', path: 'analysis-report.md' },
+    {
+      role: 'analysis_results',
+      path: 'analysis-results.json',
+      sha256: sha256FileSync(path.join(runDir, 'analysis-results.json')),
+    },
+    {
+      role: 'report_markdown',
+      path: 'analysis-report.md',
+      sha256: sha256FileSync(path.join(runDir, 'analysis-report.md')),
+    },
+    ...(datasetArtifact ? [datasetArtifact] : []),
   ];
+  // Project strictly to source-index/3.0.0 schema keys (additionalProperties: false)
+  const ledgerArtifacts = analysisArtifacts.map(({ role, path: relPath, sha256: fileSha }) => ({
+    role,
+    path: relPath,
+    sha256: fileSha,
+  }));
   const roleLabel = `${spec?.title || plan?.context_id || '定量分析'}（已验证定量分析）`;
 
   const manifestDoc = {
@@ -718,7 +773,7 @@ async function registerVerifiedAnalysisHandoff(runDir, profile, plan, spec, opti
     '--mode', 'verified_analysis',
     '--audit-path', 'verified-analysis.json',
     '--audit-method', 'planners-quanti-box/v3',
-    '--analysis-artifacts', JSON.stringify(analysisArtifacts),
+    '--analysis-artifacts', JSON.stringify(ledgerArtifacts),
     '--derived-from-sources', JSON.stringify(derivedFromSources),
     '--stamp', '--strict-files',
   ]);
@@ -750,6 +805,7 @@ async function registerVerifiedAnalysisHandoff(runDir, profile, plan, spec, opti
     source_index_path: siPath,
     derived_from_sources: derivedFromSources,
     analysis_artifacts: analysisArtifacts.map((a) => a.path),
+    ...(datasetArtifact ? { analysis_dataset: datasetArtifact } : {}),
     inherited_blind_spots: (siDoc.blind_spots || []).length,
     index_sha256: regJson?.index_sha256 ?? null,
   };
@@ -851,10 +907,14 @@ export async function checkRun(runDirInput, options = {}) {
     );
   }
 
+  let results = null;
+  let spec = null;
+  let manifest = null;
+
   if (stage !== 'design') {
-    const results = loadSchemaChecked('analysis-results.schema.json', 'analysis-results.json');
-    const spec = loadSchemaChecked('report-spec.schema.json', 'report-spec.json');
-    const manifest = exists('dataset-manifest.json')
+    results = loadSchemaChecked('analysis-results.schema.json', 'analysis-results.json');
+    spec = loadSchemaChecked('report-spec.schema.json', 'report-spec.json');
+    manifest = exists('dataset-manifest.json')
       ? loadSchemaChecked('dataset-manifest.schema.json', 'dataset-manifest.json')
       : null;
 
@@ -937,6 +997,18 @@ export async function checkRun(runDirInput, options = {}) {
           traceVer.valid,
           traceVer.valid ? '' : traceVer.errors.map((e) => `[${e.code}] ${e.message}`).join('；'),
         );
+        if (results.computation_trace.enriched_dataset) {
+          const ed = results.computation_trace.enriched_dataset;
+          const enrichedErrors = traceVer.errors.filter((e) => e.code.startsWith('enriched_dataset_'));
+          record(
+            'enriched_dataset_integrity',
+            'computation_trace.enriched_dataset path, SHA-256, base table, row_count, record_id & exploratory_columns integrity',
+            enrichedErrors.length === 0,
+            enrichedErrors.length === 0
+              ? `${ed.path} (${ed.row_count} rows, ${ed.derived_columns.length} derived cols)`
+              : enrichedErrors.map((e) => `[${e.code}] ${e.message}`).join('；'),
+          );
+        }
       } else if (plan.tier === 'standard' || plan.tier === 'deep') {
         record(
           'computation_trace_required',
@@ -1579,8 +1651,13 @@ export async function checkRun(runDirInput, options = {}) {
 
   let handoff = null;
   if (stage === 'final' && errors.length === 0 && !options.noHandoff) {
-    const specForHandoff = exists('report-spec.json') ? readJson('report-spec.json') : null;
-    handoff = await registerVerifiedAnalysisHandoff(runDir, profile, plan, specForHandoff, options, record);
+    handoff = await registerVerifiedAnalysisHandoff(
+      runDir,
+      { profile, plan, spec, results, manifest },
+      options,
+      record,
+      warnings,
+    );
   }
 
   return {

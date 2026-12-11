@@ -327,6 +327,8 @@ function flattenCodedCorpusTable(loaded, { normalizedCorpusPath = null, fallback
     'text',
   ];
 
+  const originColSet = new Set(['record_id', ...ENRICH_CORPUS_FIELDS]);
+
   const flattenedRows = loaded.rows.map((rawRow, idx) => {
     const rid = String(rawRow.record_id).trim();
     const corpusRec = corpusByRecordId?.get(rid) ?? null;
@@ -344,6 +346,7 @@ function flattenCodedCorpusTable(loaded, { normalizedCorpusPath = null, fallback
       for (const metaBag of [corpusRec.raw_meta, corpusRec.extra]) {
         if (metaBag && typeof metaBag === 'object' && !Array.isArray(metaBag)) {
           for (const [ek, ev] of Object.entries(metaBag)) {
+            originColSet.add(ek);
             if (!(ek in out) && ev !== undefined && (typeof ev !== 'object' || ev === null)) {
               out[ek] = ev;
             }
@@ -357,6 +360,7 @@ function flattenCodedCorpusTable(loaded, { normalizedCorpusPath = null, fallback
       if (k === 'codes' || k === 'primary_code') continue;
       if ((k === 'raw_meta' || k === 'extra') && v && typeof v === 'object' && !Array.isArray(v)) {
         for (const [ek, ev] of Object.entries(v)) {
+          originColSet.add(ek);
           if (!(ek in out)) {
             out[ek] = ev !== null && typeof ev === 'object' ? JSON.stringify(ev) : ev;
           }
@@ -387,10 +391,13 @@ function flattenCodedCorpusTable(loaded, { normalizedCorpusPath = null, fallback
   });
 
   const columns = [...new Set(flattenedRows.flatMap((r) => Object.keys(r)))];
+  const upstreamDerivedCols = columns.filter((c) => !originColSet.has(c));
   return {
     ...loaded,
     rows: flattenedRows,
     columns,
+    origin_columns: [...originColSet],
+    upstream_derived_columns: upstreamDerivedCols,
     flattened_codes: sortedCodes,
     code_indicator_columns: [...codeColumnMap.values()],
   };
@@ -1288,6 +1295,17 @@ export async function runNormalizeCommand(argv) {
           return colRemap.get(k) ?? k;
         }).filter(Boolean).join(',')
       : null;
+    const tableOriginCols = new Set();
+    const tableUpstreamDerivedCols = new Set();
+    for (const it of group.items) {
+      if (it.isCodedCorpus && Array.isArray(it.loaded.upstream_derived_columns)) {
+        for (const c of it.loaded.origin_columns ?? []) tableOriginCols.add(colRemap.get(c) ?? c);
+        for (const c of it.loaded.upstream_derived_columns) tableUpstreamDerivedCols.add(colRemap.get(c) ?? c);
+      } else {
+        for (const c of it.loaded.columns ?? []) tableOriginCols.add(colRemap.get(c) ?? c);
+      }
+    }
+
     const deduped = applyDedupPolicy(tableRows, { entityKey: effectiveEntityKey, dedupPolicy, dropDuplicates });
     preparedTables.set(tableId, {
       tableId,
@@ -1300,6 +1318,9 @@ export async function runNormalizeCommand(argv) {
       columns: colNames.map((c) => ({
         name: c,
         ...(reverseRemap.has(c) ? { original_name: reverseRemap.get(c) } : {}),
+        column_origin: tableOriginCols.has(c)
+          ? 'origin'
+          : (tableUpstreamDerivedCols.has(c) ? 'upstream_derived' : 'origin'),
         inferred_type: colProfiles.get(c).inferred_type,
         scale_status: colProfiles.get(c).scale_status,
         percent_scale: colProfiles.get(c).inferred_type === 'percent' ? (percentScale === 'percent' ? 'percent' : 'fraction') : null,

@@ -5,9 +5,9 @@
  * 导入的 Quali 分析条目所绑定的 `evidence-index.json`（含上游 `source-index.json` 逐文件
  * provenance 核验，杜绝任何形式的 unverified_summary 跨箱洗白）。
  */
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { sha256File } from './json-hash.mjs';
 import { CURRENT_SOURCE_INDEX_VERSION, normalizeProvenance } from './provenance.mjs';
 
 const ALLOWED_FORMAL_PROVENANCE = new Set(['source', 'verified_derived']);
@@ -42,10 +42,6 @@ function isBlank(v) {
 
 function isSkippedCoverage(status) {
   return status === 'unread' || status === 'excluded';
-}
-
-function sha256File(absPath) {
-  return crypto.createHash('sha256').update(fs.readFileSync(absPath)).digest('hex');
 }
 
 export function humanizeQualiEvidenceRole(role) {

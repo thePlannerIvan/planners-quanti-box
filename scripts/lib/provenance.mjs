@@ -1,8 +1,14 @@
 /**
- * source-index/3.0.0 血统式来源等级（Provenance）共享原语（planners-quanti-box 自包含副本）。
+ * ADR-0019 Sibling Sync Pair [provenance]:
+ *   - 01-data-analysis/planners-quali-box/scripts/lib/provenance.mjs
+ *   - 01-data-analysis/planners-quanti-box/scripts/lib/provenance.mjs
+ * Cross-repo parity test: _maintenance/test_shared_primitives_parity.mjs
+ *
+ * source-index/3.0.0 血统式来源等级（Provenance）共享原语（自包含副本）。
  * 与 planners-fact-check/scripts/lib/source-index-core.mjs 保持严格一致：
  * - 写入仅允许三值新枚举：source | verified_derived | unverified_summary
- * - 读取兼容 source-index/2.1.0（primary|secondary|press -> source，summary -> unverified_summary）
+ * - 读取兼容 source-index/2.1.0（primary|secondary|press -> source，summary -> unverified_summary）；
+ *   在 source-index/3.0.0（及任意非 2.1.0 契约）下严格拒收旧枚举（value: null, deprecated: true）
  * - 最差兜底上限（weakest-link）：任一上游为 unverified_summary 即降为 unverified_summary，绝不混源洗白
  */
 
@@ -45,10 +51,10 @@ export function normalizeProvenance(prov, { isVerifiedAnalysis = false, contract
  * - 全部上游为合法 source / verified_derived → 派生分析最高签发 verified_derived（永不冒充原始 source）；
  * - 空列表或含非法值 → null。
  */
-export function computeProvenanceCeiling(provenances) {
+export function computeProvenanceCeiling(provenances, { contractVersion = null } = {}) {
   let hasValid = false;
   for (const raw of provenances || []) {
-    const { value } = normalizeProvenance(raw);
+    const { value } = normalizeProvenance(raw, { contractVersion });
     if (!value) return null;
     hasValid = true;
     if (value === 'unverified_summary') return 'unverified_summary';

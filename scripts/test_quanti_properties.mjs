@@ -2,13 +2,15 @@
 /**
  * Zero-dependency seeded property-based test suite for planners-quanti-box.
  *
- * Covers Invariant Classes 10–15 (ADR-0019 / Ticket #06):
+ * Covers Invariant Classes 10–17 (ADR-0019 / Wave 1 / Wave 2):
  *   10. CSV/delimited parser round-trip invariance (inch quotes `15" MacBook`, CR-only `\r`, quotes, newlines)
  *   11. Numeric/currency/percent/scientific/double-negation & ISO timezone date parsing invariants + `NaN`/`Infinity` schema rejection
  *   12. Pure-Python Student-t CDF & Welch p-value differential property test (< 1e-10 vs scipy) + VIF stability under random constant columns
  *   13. Single-pass `assembleReport` injection immunity + deterministic `.md`/`.html` byte-exact single-source equality + tamper rejection
  *   14. `raw_meta` coded-corpus handoff invariance (random numeric/string metadata keys survive `--from-quali-analysis` without colliding with system `row_id`)
  *   15. Quantitative chart compilation invariants (bar, line, scatter, grouped-bar, funnel, heatmap: zero NaN/Infinity/[object Object], well-formed SVG, deterministic bytes)
+ *   16. Gate calibration invariants (product spec-token whitelist vs unbound statistics + judgment_title_consistency short-title anchoring & polarity)
+ *   17. Wave 2 `compute` thin derived-column merge & tamper-proof verification invariants (100% row/order/origin parity, partial subset null-fill, upstream collision prefixing, single-byte SHA-256 tamper detection)
  *
  * Replay any failing seed deterministically via:
  *   PROP_SEED=<int> node --test scripts/test_quanti_properties.mjs
@@ -1039,4 +1041,197 @@ test('Class 16: gate calibration invariants (product spec-token whitelist vs unb
         : `${left}领先，建议立即全量加码投放`;
     assert.equal(checkJudgmentTitleConsistency(badStatus).valid, false, `conflicting action_status wording must fail for ${actionStatus}`);
   }, { name: 'quanti_judgment_title_consistency_invariants', runs: 60 });
+});
+
+test('Class 17 (Wave 2 T-01): compute thin derived-column left-join merge invariants (100% row/order/origin equality, partial subset null-fill, upstream collision prefixing, and deterministic single-byte tamper detection)', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-prop-c17-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const rowGen = gen.record({
+    brand: gen.constantFrom('BrandA', 'BrandB', 'BrandC'),
+    score: gen.int(-500, 5000),
+    noteText: gen.string({ minLength: 2, maxLength: 14, alphabet: 'abc测试评论数据123 ' }),
+    upstreamCode: gen.constantFrom('theme_price', 'theme_quality', 'theme_service'),
+    includeInSidecar: gen.bool(0.7),
+    tierVal: gen.constantFrom('top', 'mid', '', null),
+    metricVal: gen.oneOf(gen.int(-100, 1000), gen.constant(0), gen.constant(null)),
+    flagVal: gen.constantFrom(true, false, null),
+    tagsVal: gen.constantFrom(['hot', 'save'], ['base'], [], null),
+    altCode: gen.constantFrom('re_price', 're_quality', 're_service'),
+  });
+
+  const caseGen = gen.record({
+    rows: gen.array(rowGen, { minLength: 3, maxLength: 10 }).filter((rs) => rs.some((r) => r.includeInSidecar)),
+    reverseSidecarOrder: gen.bool(),
+    collideUpstream: gen.bool(),
+    tamperOffset: gen.int(0, 10000),
+  });
+
+  let iter = 0;
+  await assertPropertyAsync(caseGen, async ({ rows, reverseSidecarOrder, collideUpstream, tamperOffset }) => {
+    iter += 1;
+    const runDir = path.join(tmp, `run-${iter}`);
+    fs.mkdirSync(path.join(runDir, 'work'), { recursive: true });
+
+    const baseRows = rows.map((r, i) => ({
+      record_id: `rec_${iter}_${i + 1}`,
+      row_id: `rec_${iter}_${i + 1}`,
+      source_id: 'src-prop',
+      source_file: path.join(runDir, 'raw-virtual.csv'),
+      source_group: 'prop',
+      source_row: i + 2,
+      brand: r.brand,
+      score: r.score,
+      text: r.noteText,
+      primary_code: r.upstreamCode,
+      duplicate_entity: false,
+      canonical_sample: true,
+    }));
+
+    const basePath = path.join(runDir, 'analysis-dataset.jsonl');
+    const baseText = `${baseRows.map((r) => JSON.stringify(r)).join('\n')}\n`;
+    fs.writeFileSync(basePath, baseText, 'utf8');
+    const baseSha = sha256(baseText);
+    const snapSha = sha256(`snap-${iter}`);
+
+    const profile = {
+      schema_version: '2.0',
+      input: 'prop.csv',
+      snapshot: { sha256: snapSha, bytes: Buffer.byteLength(baseText) },
+      row_count: baseRows.length,
+      column_count: 4,
+      columns: [
+        { name: 'brand', non_null: baseRows.length, missing: 0, inferred_type: 'string' },
+        { name: 'score', non_null: baseRows.length, missing: 0, inferred_type: 'number' },
+        { name: 'text', non_null: baseRows.length, missing: 0, inferred_type: 'string' },
+        { name: 'primary_code', non_null: baseRows.length, missing: 0, inferred_type: 'string' },
+      ],
+    };
+    fs.writeFileSync(path.join(runDir, 'data-profile.json'), JSON.stringify(profile, null, 2), 'utf8');
+
+    const manifest = {
+      schema_version: '2.0',
+      source_snapshot_sha256: snapSha,
+      primary_key: 'record_id',
+      tables: [{
+        table_id: 'observations',
+        path: 'analysis-dataset.jsonl',
+        sha256: baseSha,
+        row_count: baseRows.length,
+        observation_unit: 'record',
+        primary_key: 'record_id',
+        primary_key_source: 'inherited',
+        legacy_row_id_mirror: true,
+        columns: [
+          { name: 'brand', column_origin: 'origin', inferred_type: 'string' },
+          { name: 'score', column_origin: 'origin', inferred_type: 'number' },
+          { name: 'text', column_origin: 'origin', inferred_type: 'string' },
+          { name: 'primary_code', column_origin: 'upstream_derived', inferred_type: 'string' },
+        ],
+      }],
+    };
+    const manifestPath = path.join(runDir, 'dataset-manifest.json');
+    const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
+    fs.writeFileSync(manifestPath, manifestText, 'utf8');
+
+    let sidecarEntries = [];
+    for (let i = 0; i < rows.length; i += 1) {
+      if (!rows[i].includeInSidecar) continue;
+      const entry = {
+        record_id: baseRows[i].record_id,
+        d_tier: rows[i].tierVal,
+        d_metric: rows[i].metricVal,
+        d_flag: rows[i].flagVal,
+        d_tags: rows[i].tagsVal,
+      };
+      if (collideUpstream) entry.primary_code = rows[i].altCode;
+      sidecarEntries.push(entry);
+    }
+    if (reverseSidecarOrder) sidecarEntries = sidecarEntries.slice().reverse();
+
+    const sidecarPayload = `${sidecarEntries.map((e) => JSON.stringify(e)).join('\n')}\n`;
+    const scriptPath = path.join(runDir, 'work', 'prop_enrich.mjs');
+    fs.writeFileSync(scriptPath, `
+import fs from 'node:fs';
+fs.writeFileSync(process.env.QUANTI_DERIVED_OUT, ${JSON.stringify(sidecarPayload)}, 'utf8');
+fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
+  schema_version: '3.1',
+  input: { transformation_version: 'prop-c17-v1' },
+  results: { row_count: { contract_id: 'c1', kind: 'scalar', value: ${baseRows.length} } },
+}));
+`, 'utf8');
+
+    // Origin collision must ALWAYS be blocked even with --conflict-prefix
+    const originBadScript = path.join(runDir, 'work', 'origin_bad.mjs');
+    fs.writeFileSync(originBadScript, `
+import fs from 'node:fs';
+fs.writeFileSync(process.env.QUANTI_DERIVED_OUT, JSON.stringify({ record_id: ${JSON.stringify(baseRows[0].record_id)}, score: 99999 }) + '\\n', 'utf8');
+fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
+  schema_version: '3.1',
+  input: { transformation_version: 'origin-bad' },
+  results: { row_count: { contract_id: 'c1', kind: 'scalar', value: ${baseRows.length} } },
+}));
+`, 'utf8');
+    const originBadRes = await runQuanti([
+      'compute', '--script', originBadScript, '--run-dir', runDir, '--out', path.join(runDir, 'bad-origin.json'), '--conflict-prefix', 'quanti_',
+    ]);
+    assert.notEqual(originBadRes.status, 0, 'origin column collision MUST fail even with --conflict-prefix');
+
+    if (collideUpstream) {
+      const noPrefixRes = await runQuanti(['compute', '--script', scriptPath, '--run-dir', runDir]);
+      assert.notEqual(noPrefixRes.status, 0, 'upstream derived collision MUST fail without --conflict-prefix');
+    }
+
+    const compArgs = ['compute', '--script', scriptPath, '--run-dir', runDir];
+    if (collideUpstream) compArgs.push('--conflict-prefix', 'quanti_');
+    const compRes = await runQuanti(compArgs);
+    assert.equal(compRes.status, 0, `compute failed: ${compRes.stderr}`);
+
+    // (a) Base table and manifest MUST remain 100% byte-identical
+    assert.equal(fs.readFileSync(basePath, 'utf8'), baseText, 'base table MUST stay untouched');
+    assert.equal(fs.readFileSync(manifestPath, 'utf8'), manifestText, 'dataset-manifest.json MUST stay untouched');
+
+    // (b) Enriched snapshot: 100% row count, exact record_id order, exact origin & upstream column equality, exact null-fill for unmatched rows
+    const enrichedPath = path.join(runDir, 'enriched-dataset.jsonl');
+    const enrichedText = fs.readFileSync(enrichedPath, 'utf8');
+    const enrichedRows = enrichedText.trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(enrichedRows.length, baseRows.length);
+    assert.deepEqual(enrichedRows.map((r) => r.record_id), baseRows.map((r) => r.record_id));
+
+    for (let i = 0; i < baseRows.length; i += 1) {
+      for (const [k, v] of Object.entries(baseRows[i])) {
+        assert.deepEqual(enrichedRows[i][k], v, `row ${i} base column "${k}" drifted`);
+      }
+      if (rows[i].includeInSidecar) {
+        assert.equal(enrichedRows[i].d_tier, rows[i].tierVal);
+        assert.equal(enrichedRows[i].d_metric, rows[i].metricVal);
+        assert.equal(enrichedRows[i].d_flag, rows[i].flagVal);
+        assert.deepEqual(enrichedRows[i].d_tags, rows[i].tagsVal);
+        if (collideUpstream) {
+          assert.equal(enrichedRows[i].quanti_primary_code, rows[i].altCode);
+        }
+      } else {
+        assert.equal(enrichedRows[i].d_tier, null);
+        assert.equal(enrichedRows[i].d_metric, null);
+        assert.equal(enrichedRows[i].d_flag, null);
+        assert.equal(enrichedRows[i].d_tags, null);
+        if (collideUpstream) {
+          assert.equal(enrichedRows[i].quanti_primary_code, null);
+        }
+      }
+    }
+
+    // (c) compute --verify passes on untampered snapshot
+    const verOk = await runQuanti(['compute', '--verify', '--run-dir', runDir]);
+    assert.equal(verOk.status, 0, `compute --verify failed on untampered snapshot: ${verOk.stdout}`);
+
+    // (d) Single-byte mutation ALWAYS fails compute --verify via SHA-256 tamper detection
+    const buf = Buffer.from(enrichedText, 'utf8');
+    const pos = tamperOffset % buf.length;
+    buf[pos] = buf[pos] === 0x20 ? 0x21 : 0x20;
+    fs.writeFileSync(enrichedPath, buf);
+    const verBad = await runQuanti(['compute', '--verify', '--run-dir', runDir]);
+    assert.equal(verBad.status, 1, 'single-byte mutation MUST fail compute --verify');
+    assert.match(verBad.stdout, /enriched_dataset_hash_mismatch/);
+  }, { name: 'quanti_compute_enriched_merge_invariants', runs: 15 });
 });

@@ -41,6 +41,11 @@
       "items": { "type": "string", "minLength": 1 }
     },
     "classification_enabled": { "type": "boolean" },
+    "exploratory_columns": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
     "causal_design": {
       "enum": ["none", "observational", "rct", "ab-test", "did", "rdd", "iv", "quasi-experimental"]
     },
