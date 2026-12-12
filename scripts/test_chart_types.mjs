@@ -969,3 +969,429 @@ test('Slice 4 (T-03): optional 1-line reading_guide (absent / compact string / c
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('Slice 5A: Scatter trendline clips parametrically to viewport without bending regression slope', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-trend-clip-'));
+  try {
+    // Analytic benchmark 1: all 4 points inside [0, 10] x [0, 10], exact OLS y = (25/13)x - 60/13
+    // At x=2, y_hat = -10/13 < 0; at x=8, y_hat = 140/13 > 10.
+    // Exact viewport-clipped endpoints against [0, 10] x [0, 10] MUST be (2.4, 0) -> (7.6, 10)!
+    // Analytic benchmark 2: exact OLS y = 2x + 1 on x in [1, 10], zoomed to [0, 10] x [0, 10] -> clipped to (1, 3) -> (4.5, 10).
+    // Analytic benchmark 3: exact OLS y = 2x + 20 entirely above [0, 10] x [0, 10] -> omitted cleanly (no clamped edge line!).
+    const chartDefs = [
+      {
+        type: 'scatter',
+        view_id: 'v-trend-both-clip',
+        title: '散点趋势线双端视窗裁剪精度检验',
+        x_min: 0,
+        x_max: 10,
+        y_min: 0,
+        y_max: 10,
+        zero_baseline: true,
+        trendline: true,
+        data: [
+          { label: 'P1', x: 2, y: 0 },
+          { label: 'P2', x: 3, y: 0 },
+          { label: 'P3', x: 7, y: 10 },
+          { label: 'P4', x: 8, y: 10 },
+        ],
+      },
+      {
+        type: 'scatter',
+        view_id: 'v-trend-top-clip',
+        title: '散点趋势线上界视窗裁剪精度检验',
+        x_min: 0,
+        x_max: 10,
+        y_min: 0,
+        y_max: 10,
+        zero_baseline: true,
+        trendline: true,
+        data: [
+          { label: 'A', x: 1, y: 3 },
+          { label: 'B', x: 2, y: 5 },
+          { label: 'C', x: 3, y: 7 },
+          { label: 'D', x: 4, y: 9 },
+          { label: 'E', x: 10, y: 21 },
+        ],
+      },
+      {
+        type: 'scatter',
+        view_id: 'v-trend-outside',
+        title: '趋势线完全位于视窗外时不绘制伪折线',
+        x_min: 0,
+        x_max: 10,
+        y_min: 0,
+        y_max: 10,
+        zero_baseline: true,
+        trendline: true,
+        data: [
+          { label: 'U1', x: 1, y: 22 },
+          { label: 'U2', x: 2, y: 24 },
+          { label: 'U3', x: 3, y: 26 },
+        ],
+      },
+    ];
+
+    const runDir = buildRunWithCharts(tmp, chartDefs);
+    const ren = runQuanti(['render', runDir]);
+    assert.equal(ren.status, 0, `trendline clip render failed:\n${ren.stdout}\n${ren.stderr}`);
+    const fin = runQuanti(['check', runDir, '--stage', 'final']);
+    assert.equal(fin.status, 0, `trendline clip final check failed:\n${fin.stdout}\n${fin.stderr}`);
+
+    const html = fs.readFileSync(path.join(runDir, 'analysis-report.html'), 'utf8');
+    const svgByView = (viewId) => {
+      const m = html.match(new RegExp(`data-view-id="${viewId}"[\\s\\S]*?(<svg class="chart-svg"[\\s\\S]*?<\\/svg>)`));
+      assert.ok(m, `missing SVG for ${viewId}`);
+      return m[1];
+    };
+
+    const parseTrendEndpointsInData = (svg, xMin, xMax, yMin, yMax) => {
+      const gridLines = [...svg.matchAll(/<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="([\d.]+)" class="grid"\/>/g)];
+      assert.ok(gridLines.length >= 2, 'scatter must render y-grid lines');
+      const left = Number(gridLines[0][1]);
+      const rightEdge = Number(gridLines[0][3]);
+      const gridYs = gridLines.map((m) => Number(m[2]));
+      const top = Math.min(...gridYs);
+      const bottom = Math.max(...gridYs);
+
+      const tm = svg.match(/<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="([\d.]+)" class="trendline"\/>/);
+      assert.ok(tm, 'missing rendered trendline');
+      const px1 = Number(tm[1]);
+      const py1 = Number(tm[2]);
+      const px2 = Number(tm[3]);
+      const py2 = Number(tm[4]);
+
+      const toDataX = (px) => xMin + ((px - left) / (rightEdge - left)) * (xMax - xMin);
+      const toDataY = (py) => yMin + (1 - (py - top) / (bottom - top)) * (yMax - yMin);
+      return {
+        x1: toDataX(px1),
+        y1: toDataY(py1),
+        x2: toDataX(px2),
+        y2: toDataY(py2),
+      };
+    };
+
+    // Benchmark 1: y = (25/13)x - 60/13 clipped to [0, 10] x [0, 10] => (2.4, 0) -> (7.6, 10)
+    const ep1 = parseTrendEndpointsInData(svgByView('v-trend-both-clip'), 0, 10, 0, 10);
+    const slope1 = 25 / 13;
+    const intercept1 = -60 / 13;
+    assert.ok(
+      Math.abs(ep1.y1 - (slope1 * ep1.x1 + intercept1)) < 1e-3,
+      `endpoint 1 off regression line: (${ep1.x1}, ${ep1.y1}), expected y=${slope1 * ep1.x1 + intercept1}`,
+    );
+    assert.ok(
+      Math.abs(ep1.y2 - (slope1 * ep1.x2 + intercept1)) < 1e-3,
+      `endpoint 2 off regression line: (${ep1.x2}, ${ep1.y2}), expected y=${slope1 * ep1.x2 + intercept1}`,
+    );
+    assert.ok(Math.abs(ep1.x1 - 2.4) < 1e-3 && Math.abs(ep1.y1 - 0) < 1e-3, `expected (2.4, 0), got (${ep1.x1}, ${ep1.y1})`);
+    assert.ok(Math.abs(ep1.x2 - 7.6) < 1e-3 && Math.abs(ep1.y2 - 10) < 1e-3, `expected (7.6, 10), got (${ep1.x2}, ${ep1.y2})`);
+
+    // Benchmark 2: y = 2x + 1 clipped to [0, 10] x [0, 10] => (1, 3) -> (4.5, 10)
+    const ep2 = parseTrendEndpointsInData(svgByView('v-trend-top-clip'), 0, 10, 0, 10);
+    assert.ok(Math.abs(ep2.y1 - (2 * ep2.x1 + 1)) < 1e-3, `endpoint 1 off y=2x+1: (${ep2.x1}, ${ep2.y1})`);
+    assert.ok(Math.abs(ep2.y2 - (2 * ep2.x2 + 1)) < 1e-3, `endpoint 2 off y=2x+1: (${ep2.x2}, ${ep2.y2})`);
+    assert.ok(Math.abs(ep2.x1 - 1) < 1e-3 && Math.abs(ep2.y1 - 3) < 1e-3, `expected (1, 3), got (${ep2.x1}, ${ep2.y1})`);
+    assert.ok(Math.abs(ep2.x2 - 4.5) < 1e-3 && Math.abs(ep2.y2 - 10) < 1e-3, `expected (4.5, 10), got (${ep2.x2}, ${ep2.y2})`);
+
+    // Benchmark 3: trendline completely outside viewport -> no trendline rendered
+    assert.equal(svgByView('v-trend-outside').includes('class="trendline"'), false, 'out-of-viewport trendline must not render a clamped edge line');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Slice 5B: Optional logarithmic axes (scale/x_scale/y_scale="log") render 696px log-proportional ticks on bar/dot/line/scatter/bubble and fail-fast on <= 0', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-log-axis-'));
+  try {
+    const logChartDefs = [
+      {
+        type: 'bar',
+        view_id: 'v-log-bar',
+        title: '对数轴条形图（跨四个数量级长尾互动）',
+        scale: 'log',
+        format: 'compact',
+        digits: 0,
+        data: [
+          { label: '头部爆款笔记', value: 100000, highlight: true },
+          { label: '垂类腰部达人', value: 10000 },
+          { label: '中腰部测评号', value: 1000 },
+          { label: '普通素人分享', value: 100 },
+          { label: '冷启动新账号', value: 10 },
+        ],
+      },
+      {
+        type: 'dot',
+        view_id: 'v-log-dot',
+        title: '对数轴 Cleveland 点图（跨三个数量级）',
+        scale: 'log',
+        format: 'number',
+        digits: 0,
+        data: [
+          { label: 'A组', value: 10000, highlight: true },
+          { label: 'B组', value: 1000 },
+          { label: 'C组', value: 100 },
+          { label: 'D组', value: 10 },
+        ],
+      },
+      {
+        type: 'line',
+        view_id: 'v-log-line',
+        title: '对数纵轴折线图（指数增长轨迹）',
+        y_scale: 'log',
+        y_label: '累计触达人数（对数）',
+        format: 'number',
+        digits: 0,
+        data: [
+          { label: '第1周', value: 10 },
+          { label: '第2周', value: 100 },
+          { label: '第3周', value: 1000 },
+          { label: '第4周', value: 10000, highlight: true },
+        ],
+      },
+      {
+        type: 'scatter',
+        view_id: 'v-log-scatter',
+        title: '双对数散点图与幂律趋势线',
+        x_scale: 'log',
+        y_scale: 'log',
+        x_label: '粉丝量（对数）',
+        y_label: '单篇互动（对数）',
+        trendline: true,
+        digits: 0,
+        data: [
+          { label: 'S1', x: 10, y: 10 },
+          { label: 'S2', x: 100, y: 100 },
+          { label: 'S3', x: 1000, y: 1000, highlight: true },
+          { label: 'S4', x: 10000, y: 10000 },
+        ],
+      },
+      {
+        type: 'scatter',
+        view_id: 'v-semilog-scatter',
+        title: '半对数散点图（X 对数 / Y 线性）',
+        x_scale: 'log',
+        y_scale: 'linear',
+        x_label: '投放金额（对数）',
+        y_label: '留存率',
+        digits: 0,
+        data: [
+          { label: 'M1', x: 10, y: 10 },
+          { label: 'M2', x: 100, y: 20 },
+          { label: 'M3', x: 1000, y: 30 },
+          { label: 'M4', x: 10000, y: 40, highlight: true },
+        ],
+      },
+      {
+        type: 'bubble',
+        view_id: 'v-log-bubble',
+        title: '对数轴气泡图（长尾渠道矩阵）',
+        scale: 'log',
+        x_label: '曝光量（对数）',
+        y_label: '互动量（对数）',
+        size_label: '笔记数',
+        digits: 0,
+        data: [
+          { label: '头部达人', x: 100000, y: 10000, size: 20, highlight: true },
+          { label: '腰部达人', x: 10000, y: 1500, size: 120 },
+          { label: '初级素人', x: 500, y: 45, size: 480 },
+        ],
+      },
+    ];
+
+    const okDir = buildRunWithCharts(path.join(tmp, 'log-ok'), logChartDefs);
+    const ren = runQuanti(['render', okDir]);
+    assert.equal(ren.status, 0, `log-axis render failed:\n${ren.stdout}\n${ren.stderr}`);
+    const fin = runQuanti(['check', okDir, '--stage', 'final']);
+    assert.equal(fin.status, 0, `log-axis final check failed:\n${fin.stdout}\n${fin.stderr}`);
+
+    const html = fs.readFileSync(path.join(okDir, 'analysis-report.html'), 'utf8');
+    const svgByView = (viewId) => {
+      const m = html.match(new RegExp(`data-view-id="${viewId}"[\\s\\S]*?(<svg class="chart-svg"[\\s\\S]*?<\\/svg>)`));
+      assert.ok(m, `missing SVG for ${viewId}`);
+      return m[1];
+    };
+
+    for (const def of logChartDefs) {
+      assert.match(svgByView(def.view_id), /viewBox="0 0 696 [\d.]+"/, `${def.view_id} must preserve 696px 1:1 Swiss viewBox`);
+    }
+
+    // Bar log check: widths of 10, 100, 1000, 10000, 100000 must increase by equal pixel steps per decade!
+    const barSvg = svgByView('v-log-bar');
+    const barWidths = [...barSvg.matchAll(/<rect x="[\d.]+" y="[\d.]+" width="([\d.]+)" height="[\d.]+"[^>]*class="bar/g)].map((m) => Number(m[1]));
+    assert.equal(barWidths.length, 5, 'log bar chart must render 5 bars');
+    const [w100k, w10k, w1k, w100, w10] = barWidths;
+    const midRatio = (w1k - w10) / (w100k - w10);
+    assert.ok(Math.abs(midRatio - 0.5) < 0.02, `log bar chart not logarithmically spaced: midRatio=${midRatio}, widths=${JSON.stringify(barWidths)}`);
+    assert.ok(barSvg.includes('class="axis-label"'), 'log bar chart must render explicit log axis tick labels');
+    assert.equal(/\brx="/i.test(barSvg), false, 'log bar chart must retain sharp 0px Swiss geometry');
+
+    // Dot log check: equal pixel jumps per decade (10 -> 100 -> 1000 -> 10000)
+    const dotSvg = svgByView('v-log-dot');
+    const dotCxs = [...dotSvg.matchAll(/<circle cx="([\d.]+)" cy="[\d.]+" r="[\d.]+" class="dot/g)].map((m) => Number(m[1]));
+    assert.equal(dotCxs.length, 4);
+    const d1 = dotCxs[0] - dotCxs[1];
+    const d2 = dotCxs[1] - dotCxs[2];
+    const d3 = dotCxs[2] - dotCxs[3];
+    assert.ok(Math.abs(d1 - d2) < 1.5 && Math.abs(d2 - d3) < 1.5 && d1 > 50, `log dot spacing non-uniform: diffs=[${d1}, ${d2}, ${d3}]`);
+
+    // Line log check: Y positions for 10, 100, 1000, 10000 must be equidistant vertically!
+    const lineSvg = svgByView('v-log-line');
+    const lineCys = [...lineSvg.matchAll(/<circle cx="[\d.]+" cy="([\d.]+)" r="[\d.]+" class="line-dot/g)].map((m) => Number(m[1]));
+    assert.equal(lineCys.length, 4);
+    const ly1 = lineCys[0] - lineCys[1];
+    const ly2 = lineCys[1] - lineCys[2];
+    const ly3 = lineCys[2] - lineCys[3];
+    assert.ok(Math.abs(ly1 - ly2) < 1.5 && Math.abs(ly2 - ly3) < 1.5 && ly1 > 30, `log line Y spacing non-uniform: diffs=[${ly1}, ${ly2}, ${ly3}]`);
+    assert.ok(lineSvg.includes('>10<') && lineSvg.includes('>100<') && lineSvg.includes('>1,000<') && lineSvg.includes('>10,000<'), 'log line must render clean power-of-10 ticks');
+
+    // Scatter log-log check: equidistant decade jumps on both axes + trendline
+    const scatSvg = svgByView('v-log-scatter');
+    const scatPts = [...scatSvg.matchAll(/<circle cx="([\d.]+)" cy="([\d.]+)" r="[\d.]+" class="dot/g)].map((m) => ({ cx: Number(m[1]), cy: Number(m[2]) }));
+    assert.equal(scatPts.length, 4);
+    const sx1 = scatPts[1].cx - scatPts[0].cx;
+    const sx2 = scatPts[2].cx - scatPts[1].cx;
+    const sy1 = scatPts[0].cy - scatPts[1].cy;
+    const sy2 = scatPts[1].cy - scatPts[2].cy;
+    assert.ok(Math.abs(sx1 - sx2) < 1.5 && Math.abs(sy1 - sy2) < 1.5, `log-log scatter non-uniform: sx=[${sx1},${sx2}], sy=[${sy1},${sy2}]`);
+    assert.ok(scatSvg.includes('class="trendline"'), 'log-log scatter must render power-law trendline');
+
+    // Bubble log check
+    const bubSvg = svgByView('v-log-bubble');
+    assert.ok(bubSvg.includes('class="bubble is-highlight"'));
+
+    // 2. Fail-fast on non-positive values (0 or negative) on ANY log axis
+    const badLogCases = [
+      ['bar zero', { type: 'bar', title: 'bar zero', scale: 'log', data: [{ label: 'A', value: 0 }, { label: 'B', value: 100 }] }],
+      ['bar negative', { type: 'bar', title: 'bar neg', scale: 'log', data: [{ label: 'A', value: -5 }, { label: 'B', value: 100 }] }],
+      ['bar benchmark zero', { type: 'bar', title: 'bar bench 0', scale: 'log', benchmark: 0, data: [{ label: 'A', value: 10 }, { label: 'B', value: 100 }] }],
+      ['dot zero', { type: 'dot', title: 'dot zero', scale: 'log', data: [{ label: 'A', value: 0 }, { label: 'B', value: 100 }] }],
+      ['line zero', { type: 'line', title: 'line zero', y_scale: 'log', data: [{ label: '1月', value: 0 }, { label: '2月', value: 100 }] }],
+      ['scatter x zero', { type: 'scatter', title: 'scat x 0', x_scale: 'log', data: [{ label: 'A', x: 0, y: 10 }, { label: 'B', x: 100, y: 20 }] }],
+      ['scatter y neg', { type: 'scatter', title: 'scat y neg', y_scale: 'log', data: [{ label: 'A', x: 10, y: -2 }, { label: 'B', x: 100, y: 20 }] }],
+      ['bubble y zero', { type: 'bubble', title: 'bub y 0', scale: 'log', data: [{ label: 'A', x: 10, y: 0, size: 5 }, { label: 'B', x: 100, y: 20, size: 10 }] }],
+    ];
+    for (const [name, chartDef] of badLogCases) {
+      const badDir = buildRunWithCharts(path.join(tmp, `bad-${name.replace(/\s+/g, '-')}`), [chartDef]);
+      const badRes = runQuanti(['render', badDir]);
+      assert.notEqual(badRes.status, 0, `expected non-positive log case "${name}" to fail-fast`);
+      assert.match(badRes.stderr + badRes.stdout, /log|positive|> 0|对数/i, `expected clear log error for "${name}", got: ${badRes.stderr}`);
+    }
+
+    // 3. report-spec.schema.json rejects invalid scale enum value (e.g. scale="exponential")
+    const badSchemaDir = buildRunWithCharts(path.join(tmp, 'bad-scale-enum'), [
+      { type: 'bar', title: '非法刻度类型', scale: 'exponential', data: [{ label: 'A', value: 10 }, { label: 'B', value: 100 }] },
+    ]);
+    const badSchemaRes = runQuanti(['check', badSchemaDir, '--stage', 'preflight', '--json']);
+    assert.equal(badSchemaRes.status, 1, 'invalid scale enum must fail report-spec.json schema validation');
+    assert.ok(JSON.parse(badSchemaRes.stdout).errors.some((e) => e.code === 'report-spec.json_schema'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Slice 5C: Line chart (Whale Curve) avoids polyline collision on benchmark label and steeply rising start label', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-whale-label-'));
+  try {
+    const whalePoints = [
+      { label: '0%', value: 0.0 },
+      { label: '10%', value: 0.61 },
+      { label: '20%', value: 0.98 },
+      { label: '40%', value: 1.34 },
+      { label: '60%', value: 1.431, highlight: true },
+      { label: '80%', value: 1.31 },
+      { label: '90%', value: 1.19 },
+      { label: '100%', value: 1.0 },
+    ];
+    const runDir = buildRunWithCharts(tmp, [
+      {
+        type: 'line',
+        view_id: 'v-whale-collision',
+        title: '鲸鱼曲线标签避让回归检验',
+        zero_baseline: true,
+        benchmark: 1.0,
+        benchmark_label: '组合总净利 100%',
+        format: 'percent',
+        input_scale: 'fraction',
+        digits: 1,
+        y_label: '累计利润占比',
+        data: whalePoints,
+      },
+    ]);
+    const ren = runQuanti(['render', runDir]);
+    assert.equal(ren.status, 0, `whale render failed:\n${ren.stdout}\n${ren.stderr}`);
+    const html = fs.readFileSync(path.join(runDir, 'analysis-report.html'), 'utf8');
+    const svgMatch = html.match(/data-view-id="v-whale-collision"[\s\S]*?(<svg class="chart-svg"[\s\S]*?<\/svg>)/);
+    assert.ok(svgMatch, 'missing whale SVG');
+    const svg = svgMatch[1];
+
+    const polyMatch = svg.match(/<polyline points="([^"]+)" class="line"\/>/);
+    assert.ok(polyMatch, 'missing line polyline');
+    const pts = polyMatch[1].trim().split(/\s+/).map((pair) => {
+      const [px, py] = pair.split(',').map(Number);
+      return { x: px, y: py };
+    });
+
+    const segIntersectsBox = (a, b, box) => {
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const edges = [
+        [-dx, a.x - box.x1],
+        [dx, box.x2 - a.x],
+        [-dy, a.y - box.y1],
+        [dy, box.y2 - a.y],
+      ];
+      let t0 = 0;
+      let t1 = 1;
+      for (const [p, q] of edges) {
+        if (Math.abs(p) < 1e-12) {
+          if (q < 0) return false;
+          continue;
+        }
+        const r = q / p;
+        if (p < 0) {
+          if (r > t1) return false;
+          if (r > t0) t0 = r;
+        } else {
+          if (r < t0) return false;
+          if (r < t1) t1 = r;
+        }
+      }
+      return t0 <= t1;
+    };
+
+    const estW = (str, fsPx = 10.5) => [...str].reduce(
+      (acc, ch) => acc + (/[\u2E80-\u9FFF]/.test(ch) ? 1.05 : 0.6) * fsPx,
+      0,
+    );
+
+    const boxForText = (x, y, anchor, text, fsPx = 10.5) => {
+      const w = estW(text, fsPx);
+      const x1 = anchor === 'end' ? x - w : (anchor === 'middle' ? x - w / 2 : x);
+      return { x1, x2: x1 + w, y1: y - fsPx, y2: y + 2 };
+    };
+
+    // 1. Benchmark label MUST NOT be crossed by any segment of the Whale curve polyline
+    const bm = svg.match(/<text x="([\d.]+)" y="([\d.]+)" text-anchor="(start|middle|end)" class="benchmark-label">([^<]+)<\/text>/);
+    assert.ok(bm, 'missing benchmark-label text');
+    const bmBox = boxForText(Number(bm[1]), Number(bm[2]), bm[3], bm[4], 10);
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      assert.equal(
+        segIntersectsBox(pts[i], pts[i + 1], bmBox),
+        false,
+        `benchmark-label "${bm[4]}" at (${bm[1]}, ${bm[2]}, ${bm[3]}) collided with line segment ${i}: (${pts[i].x},${pts[i].y})->(${pts[i + 1].x},${pts[i + 1].y})`,
+      );
+    }
+
+    // 2. Start-point "0.0%" / "0%" label MUST NOT be crossed by the steeply rising initial segment
+    const startMatch = svg.match(/<text x="([\d.]+)" y="([\d.]+)" text-anchor="(start|middle|end)" class="chart-value">(0(?:\.0)?%)<\/text>/);
+    assert.ok(startMatch, 'missing start-point 0%/0.0% label');
+    const startBox = boxForText(Number(startMatch[1]), Number(startMatch[2]), startMatch[3], startMatch[4], 10.5);
+    assert.equal(
+      segIntersectsBox(pts[0], pts[1], startBox),
+      false,
+      `start label "${startMatch[4]}" at (${startMatch[1]}, ${startMatch[2]}) collided with rising initial segment (${pts[0].x},${pts[0].y})->(${pts[1].x},${pts[1].y})`,
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

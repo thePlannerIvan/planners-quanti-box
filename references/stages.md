@@ -11,7 +11,7 @@
 运行 `node "<Q>/scripts/quanti.mjs" inspect <原始文件...> --output <runDir>/data-profile.json`（按需加 `--sheet`、`--header-row`、`--outcome`、`--group`、`--entity-key`、`--time-col`）：
 
 - 核对观察单位（一行代表谁/什么、是否存在跨表重复或一对多连接）、时间窗口、数据生成机制（总体、抽样、搜索或榜单）与字段尺度（中文 `万/亿/千/w/k`、显式百分比尺度、货币与日期）。
-- 读 [references/relation-discovery.md](relation-discovery.md) 评估数据回答原问题的能力；抽样问卷同步读 [references/survey-quality-gate.md](survey-quality-gate.md)。
+- 读 [references/relation-discovery.md](relation-discovery.md) 评估数据回答原问题的能力；按数据源形态按需加载避坑卡——社媒商业笔记与达人投放读 [references/domain-packs/social-commercial.md](domain-packs/social-commercial.md)，抽样问卷与品牌追踪读 [references/domain-packs/survey-tracking.md](domain-packs/survey-tracking.md)，轻量封闭文本打标或数值聚类/RFM 分群读 [references/domain-packs/coding-and-clustering.md](domain-packs/coding-and-clustering.md)。
 - **致命缺口立即中止**：若 `data-profile.json` 的 `viability.status` 为 `fatal`（如结果变量全零/零变异、分组仅单一取值、必需字段缺失），立即在方案确认环节建议停止原路径并列出具体补数清单；仅当用户明确批准独立重定义的探索分叉时，才在 `plan.json` 写入 `fatal_override_approved: true` 与具体 `fork_scope`。
 
 ### 2. 最小决策语境恢复
@@ -24,11 +24,11 @@
 
 ### 1. 纯对话方案确认
 
-对照 `methods/decision-recipe-registry.md`、`methods/method-registry.md` 单开主 Playbook（至多一个有增益辅 Playbook），用自然语言简洁呈现以下 7 项后**暂停等待用户明确批准或修改**：
+对照`分析罗盘（Analytical Compass）`（[references/analytical-compass.md](analytical-compass.md)）与 [references/stats-templates/README.md](stats-templates/README.md) 按「决策问题 × 数据结构」自由组合 1–N 个分析视角（`analysis_angles[]`）与匹配算子，用自然语言简洁呈现以下 7 项后**暂停等待用户明确批准或修改**：
 
 1. **数据结构与证据能力**：观察单位、样本范围、字段尺度风险与 `viability.status`（`ok` / `warning` / `fatal`）。
 2. **决策语境理解**：当前理解的决策目标、约束与待确认缺口。
-3. **推荐分档与方法**：`Quick` / `Standard` / `Deep`、主方法（及必要辅方法）与取舍理由。
+3. **推荐分档与分析视角组合**：`Quick` / `Standard` / `Deep`、主线方向（`primary_method` / `analysis_angles[]`）、拟调用算子与取舍理由。
 4. **`候选视图（planned_views）`**：拟检验的 3–6 个核心变量关系与边界（先定关系、后选图表）。
 5. **去重与指标口径（`dedup_policy` & `metric_contracts`）**：实体主键、去重口径、分母定义、允许用途与推断边界。
 6. **预期获得**：最终能回答的决策信息与交付形式（瑞士纸白渐进折叠离线 HTML + 100% 全展开 Markdown）。
@@ -74,16 +74,16 @@
 ### 2. 脚本直出计算与`计算轨迹（computation_trace）`绑定
 
 - 分析脚本只读 `dataset-manifest.json` 登记的规范化底表（默认过滤 `canonical_sample !== false`；Quick 档直接绑定原数据快照）。
-- 按需复用 `references/stats-templates/`（分布分位 IQR、分组对比、Bootstrap CI 与假设检验、漏斗与队列、回归诊断）或编写清晰项目脚本（Python / Node ESM），经 `node "<Q>/scripts/quanti.mjs" compute --script <脚本> --run-dir <runDir>` 执行并直出 `analysis-results.json`。
+- 按需组合复用 [references/stats-templates/README.md](stats-templates/README.md) 中的 9 套`确定性统计算子（Verified Compute Operator）`（分布分位与零膨胀 IQR、分组对比与效应量、Bootstrap CI 与聚类/多重比较检验、漏斗与右截尾队列、QR 回归诊断、PVM/LMDI/Kitagawa 增长桥、集中度与鲸鱼曲线、调研加权与 NPS/波次追踪、上游定性分析底表多标签混合量化；参数以各脚本 `--help` 为准）或编写清晰项目脚本（Python / Node ESM），经 `node "<Q>/scripts/quanti.mjs" compute --script <脚本> --run-dir <runDir>` 执行并直出 `analysis-results.json`。
 - CLI 自动将脚本哈希、输入快照哈希、manifest/plan 哈希与结果哈希锁入 `computation_trace`；运行 `node "<Q>/scripts/quanti.mjs" compute --verify --run-dir <runDir>` 确认结果、脚本与上游快照绑定无漂移。
 - **可选行级衍生列瘦写出与富化`分析底表`合并（`Quanti → Quali` 准备）**：当计算产出需交接给定性箱的行级分群、分箱或异常标记（如 `viral_tier`、`nps_segment`、`outlier_flag`）时，`compute` 仅通过环境变量 `QUANTI_DERIVED_OUT`（不通过 argv，兼容 `references/stats-templates/` 等严格 argparse 脚本）注入临时 JSONL 路径；脚本按行写出极简 `{ "record_id": "...", "<derived_col>": <primitive|array|null> }`（可按需在首行写 `{ "__meta__": { "exploratory_columns": [...] } }` 显式标注探索性列）。`compute` 自动按原始行序将衍生列左连接回不可变 `normalize` 基表（保留 100% 基表行与原字段、未命中行补 `null`），写出独立不可变快照（默认 `enriched-dataset.jsonl`，可用 `--out-dataset` 指定、`--base-table <table_id>` 指定多表基表、`--conflict-prefix <prefix>` 避让上游非原始派生列重名），原基表与 `dataset-manifest.json` 哈希零改动。合并过程阻断重复/未知 `record_id`、`NaN`/`Infinity`、覆盖原始/系统列及 `realpathSync` 覆写/逃逸；若 `classification-audit.json` 未通过门槛或降级（或 `plan.json` 通过可选 `exploratory_columns` 预先标定），相关衍生列自动写入 `computation_trace.enriched_dataset.exploratory_columns` 且由 `compute --verify` 与 `check` 持续防删列与防篡改验真。
 - 严格区分`指标定义（Metric Contract）`（`plan.json` 的 `metric_contracts`）与具体结果值（`analysis-results.json` 的 `results`）；所有图表序列（`kind: "series"`）点位只放自身数值，保持与标量结果分离。
-- 计算与稳健性挑战同步推进：核对分母、缺失、极值敏感性（含/去极值、均值与中位数对照）与替代分组；涉及推断、因果或预测时对照 [references/evidence-and-causality.md](evidence-and-causality.md)。
+- 计算与稳健性挑战同步推进：核对分母、缺失、极值敏感性（含/去极值、均值与中位数对照）与替代分组；涉及推断、实验/准实验因果或预测时对照 [references/evidence-and-causality.md](evidence-and-causality.md)，凡声明 `causal_design` 必须先将通过阈值的`因果诊断凭证（Causal Diagnostic Evidence）`（SRM / pretrend / balance / smd / placebo / sensitivity）写入 `analysis-results.json` 并绑定 `plan.causal_diagnostics`。
 
 ### 3. 轻量封闭文本打标与`行级抽样复核（Row-Level Sampling Audit）`
 
-- 深度语义归纳交由 `planners-quali-box`；仅当标签体系封闭明确时在定量箱内打标，并在 `plan.json` 设 `classification_enabled: true`。
-- 产出 `classification-audit.json`（符合 `contracts/classification-audit.schema.json`），记录两轮独立基于真实 `record_id`（兼容存量 `row_id`）的抽样复核与错分修订前后分布变化；存在 baseline 时同步提供混淆矩阵与盲对齐一致率。未通过门槛时，将相关判断显式标为 `claim_status: "exploratory"` 并限定其行动级别。
+- 深度语义归纳交由 `planners-quali-box`；仅当标签体系封闭明确时在定量箱内打标，并在 `plan.json` 设 `classification_enabled: true`（数值聚类/RFM 分群设 `classification_enabled: false`，不触发文本分类复核，详见 [references/domain-packs/coding-and-clustering.md](domain-packs/coding-and-clustering.md)）。
+- 产出 `classification-audit.json`（符合 `contracts/classification-audit.schema.json`），记录两轮独立基于真实唯一 `record_id`（兼容存量 `row_id`）的最小合理抽样复核与错分修订前后分布变化；宣称 `status: "passed"` 须显式声明 `kappa_threshold`、`macro_f1_threshold` 与 `threshold_rationale`，由 `check` 基于最终轮矩阵确定性复算原始一致率、`机会校正一致率（Cohen's κ）`与宏平均 F1（存在 baseline 时同步核验混淆矩阵与盲对齐一致率）。未通过门槛时，将相关判断显式标为 `claim_status: "exploratory"` 并禁止 `action_status: "direct"`。
 
 ---
 

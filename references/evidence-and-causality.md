@@ -21,14 +21,14 @@
 
 报告每个重要 finding 说明置信度的理由，而不只放一个颜色标签。
 
-## 因果检查
+## 因果检查与实质诊断凭证（`causal_diagnostics`）
 
-在正文、判断卡、首屏/分节展示短题及图标题中使用“导致/影响/促进/抑制/驱动/带来”前问：
+在正文、判断卡、首屏/分节展示短题及图标题中使用“导致/影响/促进/抑制/驱动/带来”或标记 `evidence_level: "causal"` 前逐项核验：
 
 1. 处置/暴露和结果是什么？
 2. 选择进入各组的机制是什么？
 3. 有哪些共同原因同时影响暴露和结果？
 4. 识别来自随机化、准实验还是可辩护假设？
-5. 是否存在前趋势、干扰或溢出？
+5. 是否存在前趋势、配比失衡、干扰或溢出？
 
-无法回答时降级为描述或关联语气（如“呈现/高于/伴随/共现”），避免展示短题触碰 `causal_overclaim` 门禁，并提供 A/B、分层、前后对照或补数方案。
+**实质化因果诊断`门禁（Gate）`**：仅在 `plan.json` 自报 `causal_design`（如 `"ab-test"` / `"rct"` / `"did"` / `"rdd"` / `"iv"` / `"quasi-experimental"`）**不会**放行因果断言。必须先由计算脚本将对应`因果诊断凭证（Causal Diagnostic Evidence）`落盘至 `analysis-results.json`（如随机实验的样本配比失衡 `srm-p-value`（$p \ge 0.05$）与协变量平衡度 `balance-smd`（$|\text{SMD}| \le 0.1$），准实验的 `did-pretrend-check` / `placebo` / `sensitivity`），并在 `plan.json` 的 `causal_diagnostics` 中绑定 `result_ids[]` 且检验通过（`verified: true`）。缺少或未通过诊断凭证时，`quanti.mjs check` 强制触发 `causal_diagnostics_missing` 与 `causal_overclaim` 拦截，报告须降级为描述或关联语气（如“呈现/高于/伴随/共现”）并给出 A/B、准实验或分层补证方案。

@@ -1431,3 +1431,370 @@ test('Slice 3 (Wave 1 T-01): --from-quali-analysis prefers analysis-dataset.json
   assert.deepEqual(rowsD.map((r) => r.row_id), ['social-q2__c1', 'social-q2__c2']);
 });
 
+test('v3.1 Mixed-Method Operator E2E: Quali multi-label analysis-dataset.jsonl -> Quanti coded_corpus_quant.py -> render & final check with verbatim evidence_id quotes & blind-spot inheritance', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-v31-coded-quant-'));
+  t.after(() => rmDir(tmp));
+
+  const qualiBase = path.join(tmp, 'quali-v31');
+  const qualiRaw = path.join(qualiBase, 'raw');
+  const qualiRun = path.join(qualiBase, 'quali-run');
+  const quantiRun = path.join(tmp, 'quanti-v31');
+  fs.mkdirSync(qualiRaw, { recursive: true });
+  fs.mkdirSync(qualiRun, { recursive: true });
+  fs.mkdirSync(quantiRun, { recursive: true });
+
+  const rawRecords = [
+    { id: 'm1', author: '林岚', brand: '晨光冷萃', score: 9, primary: '冷萃香气足', codes: ['冷萃香气足', '提神不心悸'], body: '早高峰地铁口开瓶就能闻到干净冷萃花果香，喝完一上午提神也不心悸' },
+    { id: 'm2', author: '周远', brand: '晨光冷萃', score: 9, primary: '冷萃香气足', codes: ['冷萃香气足', '提神不心悸'], body: '工位午后犯困来一瓶，冷萃香气很扎实，喝两瓶也没有手抖心慌的感觉' },
+    { id: 'm3', author: '许诺', brand: '晨光冷萃', score: 8, primary: '冷萃香气足', codes: ['冷萃香气足', '提神不心悸'], body: '冷萃中烘豆香比普通瓶装咖啡层次更清亮，熬夜改方案提神很稳' },
+    { id: 'm4', author: '陈澈', brand: '晨光冷萃', score: 10, primary: '冷萃香气足', codes: ['冷萃香气足', '提神不心悸'], body: '复购第三次了，香气不发酸且咖啡因刺激温和，早会前必带一瓶' },
+    { id: 'm5', author: '赵宁', brand: '晨光冷萃', score: 9, primary: '冷萃香气足', codes: ['冷萃香气足', '提神不心悸'], body: '冷萃尾韵干净，下午三点开会前喝完思路清醒但不心悸' },
+    { id: 'm6', author: '孙禾', brand: '晨光冷萃', score: 8, primary: '冷萃香气足', codes: ['冷萃香气足', '提神不心悸'], body: '冷藏后开盖咖啡香气扑面而来，比意式浓缩柔和不伤胃不心慌' },
+    { id: 'm7', author: '吴言', brand: '晨光冷萃', score: 9, primary: '冷萃香气足', codes: ['冷萃香气足', '提神不心悸'], body: '出差高铁上带两瓶，冷萃豆香很正，提神续航久也没有心率飙升' },
+    { id: 'm8', author: '郑清', brand: '晨光冷萃', score: 10, primary: '冷萃香气足', codes: ['冷萃香气足', '提神不心悸'], body: '香醇度和温和提神兼顾得很好，已经替掉楼下便利店美式' },
+    { id: 'm9', author: '冯屿', brand: '晨光冷萃', score: 9, primary: '冷萃香气足', codes: ['冷萃香气足', '提神不心悸'], body: '冰镇饮用花香明显，连续加班喝完专注度够且不心悸' },
+    { id: 'm10', author: '褚微', brand: '晨光冷萃', score: 8, primary: '冷萃香气足', codes: ['冷萃香气足', '提神不心悸'], body: '咖啡香气干净顺滑，晨间通勤喝一瓶醒神不发慌' },
+    { id: 'm11', author: '卫川', brand: '晨光冷萃', score: 9, primary: '冷萃香气足', codes: ['冷萃香气足', '提神不心悸'], body: '冷萃香气在即饮线里很突出，提神体感平顺不心悸' },
+    { id: 'm12', author: '蒋安', brand: '晨光冷萃', score: 8, primary: '冷萃香气足', codes: ['冷萃香气足', '零糖无负担'], body: '配料表只有水和咖啡豆零糖零脂，同时保留了扎实的冷萃香气' },
+    { id: 'm13', author: '沈知', brand: '晨光冷萃', score: 8, primary: '零糖无负担', codes: ['零糖无负担', '提神不心悸'], body: '控糖期最看重零糖无负担，顺带下午提神不会心悸' },
+    { id: 'm14', author: '韩溪', brand: '晨光冷萃', score: 7, primary: '零糖无负担', codes: ['零糖无负担', '提神不心悸'], body: '减脂期每天来一瓶零糖无心理负担，提神效果温和够用' },
+    { id: 'm15', author: '杨帆', brand: '晨光冷萃', score: 4, primary: '包装漏液吐槽', codes: ['包装漏液吐槽'], body: '快递箱里有一瓶瓶盖拧得偏松，放进通勤包倒置渗出了一点咖啡液' },
+    { id: 'm16', author: '朱墨', brand: '星野气泡', score: 2, primary: '包装漏液吐槽', codes: ['包装漏液吐槽', '零糖无负担'], body: '虽然主打零糖无负担，但拧开瞬间气泡冲顶喷了满手，放包里还漏液打湿文件' },
+    { id: 'm17', author: '秦朗', brand: '星野气泡', score: 3, primary: '包装漏液吐槽', codes: ['包装漏液吐槽', '零糖无负担'], body: '零糖配方本身不错，可是瓶口密封圈偏薄，通勤背包颠簸后直接漏液' },
+    { id: 'm18', author: '尤敏', brand: '星野气泡', score: 3, primary: '包装漏液吐槽', codes: ['包装漏液吐槽', '零糖无负担'], body: '买整箱图个零糖清爽，结果快递到手三瓶铝膜渗漏黏糊糊的' },
+    { id: 'm19', author: '许青', brand: '星野气泡', score: 2, primary: '包装漏液吐槽', codes: ['包装漏液吐槽', '零糖无负担'], body: '零糖口感可以，但摇晃一点就从瓶盖缝隙冒气漏液，根本不敢带出门' },
+    { id: 'm20', author: '何舟', brand: '星野气泡', score: 4, primary: '包装漏液吐槽', codes: ['包装漏液吐槽', '零糖无负担'], body: '零糖无负担是卖点，不过密封盖二次拧紧还是漏液，只敢在家里喝' },
+    { id: 'm21', author: '吕明', brand: '星野气泡', score: 3, primary: '包装漏液吐槽', codes: ['包装漏液吐槽', '零糖无负担'], body: '健身后想喝点零糖气泡解腻，结果包里漏了一滩非常劝退' },
+    { id: 'm22', author: '施雨', brand: '星野气泡', score: 2, primary: '包装漏液吐槽', codes: ['包装漏液吐槽', '零糖无负担'], body: '零糖喝着没压力，但封口工艺太松散，开箱就有漏液残渍' },
+    { id: 'm23', author: '张越', brand: '星野气泡', score: 3, primary: '包装漏液吐槽', codes: ['包装漏液吐槽', '零糖无负担'], body: '配料确实零糖，然而喝一半拧回包里必然漏液，体验大打折扣' },
+    { id: 'm24', author: '孔宁', brand: '星野气泡', score: 4, primary: '包装漏液吐槽', codes: ['包装漏液吐槽', '零糖无负担'], body: '冲着零糖买的，可惜瓶身抗压差挤压后盖口渗漏' },
+    { id: 'm25', author: '曹峻', brand: '星野气泡', score: 2, primary: '包装漏液吐槽', codes: ['包装漏液吐槽', '零糖无负担'], body: '零糖无负担本来想回购，连续两单遇上运输漏液直接放弃' },
+    { id: 'm26', author: '严舒', brand: '星野气泡', score: 6, primary: '零糖无负担', codes: ['零糖无负担'], body: '居家配餐喝冰镇零糖气泡很解腻，没有额外热量焦虑' },
+    { id: 'm27', author: '华松', brand: '星野气泡', score: 7, primary: '零糖无负担', codes: ['零糖无负担'], body: '晚饭后想喝带气饮品，零糖无负担喝完心里踏实' },
+    { id: 'm28', author: '金悦', brand: '星野气泡', score: 6, primary: '零糖无负担', codes: ['零糖无负担'], body: '聚餐解辣配零糖气泡挺合适，冷藏后气泡绵密' },
+    { id: 'm29', author: '魏哲', brand: '星野气泡', score: 7, primary: '零糖无负担', codes: ['零糖无负担'], body: '控糖期替代甜汽水的固定选项，味道清爽不齁' },
+    { id: 'm30', author: '陶然', brand: '星野气泡', score: 7, primary: '冷萃香气足', codes: ['冷萃香气足'], body: '这款气泡冷萃联名款的咖啡香气比普通气泡水更有层次感' },
+  ];
+
+  const rawCsv = path.join(qualiRaw, 'rtd_reviews_q3.csv');
+  fs.writeFileSync(
+    rawCsv,
+    ['id,author,role,brand,time,satisfaction_score,body']
+      .concat(rawRecords.map((r, idx) => `${r.id},${r.author},consumer_spontaneous,${r.brand},2026-08-${String((idx % 20) + 1).padStart(2, '0')},${r.score},"${r.body}"`))
+      .join('\n') + '\n',
+    'utf8',
+  );
+
+  const expectedGap = '2026年8月21日至31日线下商超渠道调研记录尚未回收';
+  const corpusPath = path.join(qualiRun, 'normalized-corpus.jsonl');
+  fs.writeFileSync(
+    corpusPath,
+    rawRecords.map((r, idx) => JSON.stringify({
+      record_id: `rtd-q3-reviews__${r.id}`,
+      source_id: 'rtd-q3-reviews',
+      dataset_id: 'rtd-q3-reviews',
+      locator: r.id,
+      actor_identity: r.author,
+      identity_status: 'verified',
+      evidence_role: 'consumer_spontaneous',
+      parent_id: null,
+      thread_id: `th-${r.id}`,
+      timestamp: `2026-08-${String((idx % 20) + 1).padStart(2, '0')}`,
+      group: r.brand,
+      text: r.body,
+      context: r.brand,
+      raw_meta: { id: r.id, author: r.author, brand: r.brand, satisfaction_score: r.score },
+    })).join('\n') + '\n',
+    'utf8',
+  );
+
+  const adPath = path.join(qualiRun, 'analysis-dataset.jsonl');
+  fs.writeFileSync(
+    adPath,
+    rawRecords.map((r) => JSON.stringify({
+      record_id: `rtd-q3-reviews__${r.id}`,
+      primary_code: r.primary,
+      codes: r.codes,
+      brand: r.brand,
+      satisfaction_score: r.score,
+    })).join('\n') + '\n',
+    'utf8',
+  );
+
+  fs.writeFileSync(path.join(qualiRun, 'evidence-index.json'), JSON.stringify({
+    schema_version: '2.0',
+    entries: [
+      {
+        evidence_id: 'ev-01',
+        record_id: 'rtd-q3-reviews__m1',
+        source_id: 'rtd-q3-reviews',
+        dataset_id: 'rtd-q3-reviews',
+        locator: 'm1',
+        actor_identity: '林岚',
+        identity_status: 'verified',
+        evidence_role: 'consumer_spontaneous',
+        handle: 'E01',
+        text: '早高峰地铁口开瓶就能闻到干净冷萃花果香，喝完一上午提神也不心悸',
+        context: '晨光冷萃 | 评分 9',
+      },
+      {
+        evidence_id: 'ev-04',
+        record_id: 'rtd-q3-reviews__m16',
+        source_id: 'rtd-q3-reviews',
+        dataset_id: 'rtd-q3-reviews',
+        locator: 'm16',
+        actor_identity: '朱墨',
+        identity_status: 'verified',
+        evidence_role: 'consumer_spontaneous',
+        handle: 'E04',
+        text: '虽然主打零糖无负担，但拧开瞬间气泡冲顶喷了满手，放包里还漏液打湿文件',
+        context: '星野气泡 | 评分 2',
+      },
+    ],
+  }, null, 2), 'utf8');
+  fs.writeFileSync(path.join(qualiRun, 'report.md'), '# Q3 即饮双品牌定性主题诊断\n', 'utf8');
+
+  const siPath = path.join(qualiRun, 'source-index.json');
+  const fc = (args, stdin) => {
+    const r = spawnSync(process.execPath, [FACT_CHECK_CLI, ...args], {
+      cwd: qualiBase,
+      encoding: 'utf8',
+      input: stdin,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    assert.equal(r.status, 0, `fact-check ${args.join(' ')} failed:\n${r.stderr}\n${r.stdout}`);
+  };
+  fc(['ledger', 'init', siPath, '--source-root', '..']);
+  fc(['ledger', 'register-batch', siPath, '--stamp', '--strict-files'], JSON.stringify([{
+    source_id: 'rtd-q3-reviews',
+    path: 'raw/rtd_reviews_q3.csv',
+    kind: 'corpus',
+    role: 'Q3 即饮咖啡与气泡饮双品牌实名用户反馈一手语料',
+    provenance: 'source',
+    coverage: 'partial',
+    read_scope: '2026年8月1日至20日首批30条实名复购调研语料',
+    gap_scope: expectedGap,
+    reason: '线上调研先期截断',
+    impact: '线下即饮场景对便携度与价格敏感度的主题占比尚未覆盖',
+    mode: 'normalized_corpus',
+    audit_path: 'normalized-corpus.jsonl',
+    audit_method: 'planners-quali-box/ingest',
+    snapshot_sha256: 'd'.repeat(64),
+  }]));
+  const qualiArtifacts = [
+    { role: 'analysis_dataset', path: 'analysis-dataset.jsonl' },
+    { role: 'evidence_index', path: 'evidence-index.json' },
+    { role: 'report_markdown', path: 'report.md' },
+  ];
+  fs.writeFileSync(path.join(qualiRun, 'verified-analysis.json'), JSON.stringify({
+    contract_version: 'verified-analysis/1.0.0',
+    source_id: 'quali-rtd-q3',
+    report_path: 'report.md',
+    kind: 'document',
+    role: 'Q3 双品牌定性主题诊断',
+    method: 'planners-quali-box/v3',
+    source_index: 'source-index.json',
+    derived_from_sources: ['rtd-q3-reviews'],
+    analysis_artifacts: qualiArtifacts,
+  }, null, 2), 'utf8');
+  fc([
+    'ledger', 'register', siPath,
+    '--id', 'quali-rtd-q3',
+    '--path', 'quali-run/report.md',
+    '--kind', 'document',
+    '--role', 'Q3 双品牌定性主题诊断',
+    '--provenance', 'verified_derived',
+    '--mode', 'verified_analysis',
+    '--audit-path', 'verified-analysis.json',
+    '--audit-method', 'planners-quali-box/v3',
+    '--analysis-artifacts', JSON.stringify(qualiArtifacts),
+    '--derived-from-sources', JSON.stringify(['rtd-q3-reviews']),
+    '--stamp', '--strict-files',
+  ]);
+
+  // Quanti pipeline: inspect -> normalize --from-quali-analysis -> compute coded_corpus_quant.py -> render -> check --stage final
+  assert.equal(runNode(QUANTI_CLI, ['inspect', adPath, '--output', path.join(quantiRun, 'data-profile.json')], { cwd: quantiRun }).status, 0);
+  const normRes = runNode(QUANTI_CLI, [
+    'normalize',
+    '--from-quali-analysis', qualiRun,
+    '--output', path.join(quantiRun, 'analysis-dataset.jsonl'),
+  ], { cwd: quantiRun });
+  assert.equal(normRes.status, 0, `normalize failed:\n${normRes.stderr}\n${normRes.stdout}`);
+  const normJson = JSON.parse(normRes.stdout);
+  assert.equal(normJson.quali_handoff.dataset_format, 'analysis-dataset');
+  assert.equal(normJson.quali_handoff.inherited_blind_spots, 1);
+
+  fs.writeFileSync(path.join(quantiRun, 'plan.json'), JSON.stringify({
+    schema_version: '1.0',
+    context_id: 'rtd-v31-mixed-quant',
+    tier: 'standard',
+    decision_question: '双品牌在多标签定性主题上的结构性超配/低配、主题共现强度及对满意度评分的统计差异如何？',
+    decision_context: {
+      known: ['承接 planners-quali-box 已验证的 30 条多标签分析底表与原音证据'],
+      unknown: [expectedGap],
+    },
+    primary_method: 'mixed-analysis-dataset-quant',
+    secondary_methods: [],
+    analysis_angles: ['定性编码量化', '分组显著性与效应量'],
+    classification_enabled: false,
+    viability: { status: 'ok', fatal_override_approved: false, fork_scope: null },
+    dedup_policy: { entity_key: 'record_id', policy: 'keep-first' },
+    metric_contracts: [
+      {
+        contract_id: 'analysis-dataset-semantic-quant',
+        observation_unit: '已编码双品牌实名用户评论记录',
+        definition: '多标签主题占比 Wilson 95% CI、共现 Lift/PMI、Brand×Theme 卡方与标准化 Pearson 残差、Cramér V 及 Theme×Score BH-FDR',
+        denominator: '全部30条已编码实名评论记录',
+        allowed_uses: ['品牌间主题结构差异、主题共现强度与满意度评分关联诊断'],
+        forbidden_uses: ['全市场份额外推或因果归因'],
+      },
+    ],
+    planned_views: [
+      { view_id: 'theme-wilson-ci', relation: '多标签主题覆盖占比与 Wilson 95% 置信区间', status: 'keep', omission_reason: null },
+      { view_id: 'cooccurrence-lift', relation: '多标签主题共现 Lift 倍数对比', status: 'keep', omission_reason: null },
+    ],
+    confirmation_scope: '方案确认（Plan Sign-off）承接定性分析底表运行 coded_corpus_quant.py 算子完成多标签量化并保留原音证据回溯。',
+  }, null, 2), 'utf8');
+
+  const codedQuantPy = path.join(QUANTI_ROOT, 'references', 'stats-templates', 'coded_corpus_quant.py');
+  const compRes = runNode(QUANTI_CLI, [
+    'compute',
+    '--script', codedQuantPy,
+    '--run-dir', quantiRun,
+    '--',
+    '--group-col', 'brand',
+    '--metric-col', 'satisfaction_score',
+    '--contract-id', 'analysis-dataset-semantic-quant',
+  ], { cwd: quantiRun });
+  assert.equal(compRes.status, 0, `coded_corpus_quant.py compute failed:\n${compRes.stderr}\n${compRes.stdout}`);
+
+  const resDoc = JSON.parse(fs.readFileSync(path.join(quantiRun, 'analysis-results.json'), 'utf8'));
+  const R = resDoc.results;
+  assert.ok(resDoc.computation_trace?.solver_engine);
+  assert.equal(R['corpus-n'].value, 30);
+  assert.ok(Math.abs(R['contingency-chi2'].value - 17.337995) < 1e-4);
+  assert.ok(Math.abs(R['contingency-cramers-v'].value - Math.sqrt(17.337995 / 30)) < 1e-4);
+
+  fs.writeFileSync(path.join(quantiRun, 'report-spec.json'), JSON.stringify({
+    schema_version: '3.1',
+    context_id: 'rtd-v31-mixed-quant',
+    title: 'Q3 即饮双品牌分析底表多标签量化与满意度关联诊断',
+    subtitle: '由 coded_corpus_quant.py 算子驱动的 Wilson CI、共现 Lift、品牌残差与 BH-FDR 混合报告',
+    tier: 'standard',
+    confirmation_scope: '方案确认（Plan Sign-off）承接定性分析底表运行 coded_corpus_quant.py 算子完成多标签量化并保留原音证据回溯。',
+    meta: {
+      编码样本总量: '{{metric:corpus_n}}',
+      人均标签数: '{{metric:avg_codes}}',
+      品牌主题V值: '{{metric:cramers_v}}',
+      FDR显著主题数: '{{metric:sig_fdr_cnt}}',
+    },
+    metrics: {
+      corpus_n: { result_id: 'corpus-n', format: 'number', digits: 0, unit: '条' },
+      avg_codes: { result_id: 'avg-codes-per-record', format: 'number', digits: 2, unit: '个' },
+      chi2_stat: { result_id: 'contingency-chi2', format: 'number', digits: 2, unit: '' },
+      cramers_v: { result_id: 'contingency-cramers-v', format: 'number', digits: 2, unit: '' },
+      sig_cells: { result_id: 'contingency-significant-cell-count', format: 'number', digits: 0, unit: '格' },
+      sig_fdr_cnt: { result_id: 'theme-metric-significant-fdr-count', format: 'number', digits: 0, unit: '项' },
+    },
+    facts: [
+      {
+        fact_id: 'f-brand-theme',
+        type: 'fact',
+        robustness_status: 'verified',
+        title: '双品牌主主题分布强分化，且多个多标签主题在 BH-FDR 校正后与满意度评分显著关联',
+        text: '全部 {{metric:corpus_n}} 实名评论平均每条携带 {{metric:avg_codes}} 标签；Brand×Theme 检验 χ² = {{metric:chi2_stat}}，效应量 Cramér\'s V = {{metric:cramers_v}}（{{metric:sig_cells}} 显著残差格），且 {{metric:sig_fdr_cnt}} 主题在 BH-FDR 校正后与满意度显著相关。',
+        result_refs: ['corpus-n', 'avg-codes-per-record', 'contingency-chi2', 'contingency-cramers-v', 'contingency-significant-cell-count', 'theme-metric-significant-fdr-count', 'multilabel-theme-series', 'cooccurrence-matrix-series'],
+        source: 'Q3 双品牌分析底表（Quali verified_analysis 交接 + coded_corpus_quant.py）',
+        limitations: [expectedGap],
+        evidence_refs: ['ev-01', 'ev-04'],
+      },
+    ],
+    judgments: [
+      {
+        judgment_id: 'j-seal-and-aroma',
+        title: '晨光稳固香气加不心悸高共现优势，星野须先补齐防漏密封再承接通勤入口',
+        fact_refs: ['f-brand-theme'],
+        result_refs: ['contingency-chi2', 'contingency-cramers-v', 'theme-metric-significant-fdr-count'],
+        interpretation: '品牌与主题强关联（Cramér\'s V = {{metric:cramers_v}}，χ² = {{metric:chi2_stat}}），且 {{metric:sig_fdr_cnt}} 主题在 BH-FDR 校正后与满意度评分显著相关；原音回溯证实漏液痛点直接阻断零糖气泡的通勤便携场景。',
+        decision_change: '优先对星野气泡启动瓶口密封件改款与小批通勤抗压实测，同时稳固晨光冷萃早高峰沟通资产。',
+        counterevidence: ['星野气泡在居家配餐场景仍获正面评价。'],
+        limitation: '当前仅覆盖线上实名调研，关联结果不构成因果增量证明。',
+        claim_status: 'conditional',
+        action_status: 'test-first',
+        action: '围绕瓶口密封圈改款开展小规模通勤场景灰度验证，并补采线下商超样本后复算。',
+      },
+    ],
+    hero: {
+      judgment_id: 'j-seal-and-aroma',
+      eyebrow: 'MIXED-METHOD QUANTIFICATION',
+      answer: '基于 {{metric:corpus_n}} 多标签分析底表（人均 {{metric:avg_codes}} 标签），双品牌主题结构高度分化（χ² = {{metric:chi2_stat}}，Cramér\'s V = {{metric:cramers_v}}，{{metric:sig_cells}} 显著残差格），且 {{metric:sig_fdr_cnt}} 主题经 BH-FDR 校正后与满意度显著相关。',
+      evidence: ['晨光冷萃高频共现冷萃香气足与提神不心悸，星野气泡集中暴露包装漏液痛点。'],
+      kpis: [
+        { label: '样本总量', metric: 'corpus_n', note: '对齐 Quali 分析底表' },
+        { label: '品牌×主题 V', metric: 'cramers_v', note: '结构分化效应量' },
+        { label: '显著残差格', metric: 'sig_cells', note: '|r| > 1.96' },
+        { label: 'BH-FDR 显著项', metric: 'sig_fdr_cnt', note: '主题×评分检验' },
+      ],
+      conclusions: [
+        { judgment_id: 'j-seal-and-aroma', summary: '香气加温和提神构筑高分壁垒，防漏密封是通勤入口硬门槛。', target: 'sec-mixed' },
+      ],
+    },
+    sections: [
+      {
+        id: 'sec-mixed',
+        judgment_id: 'j-seal-and-aroma',
+        nav: '多标签量化',
+        lede: '直接消费 coded_corpus_quant.py 产出的 Wilson 置信区间与多标签共现 Lift。',
+        fact_refs: ['f-brand-theme'],
+        evidence_refs: ['ev-01', 'ev-04'],
+        charts: [
+          {
+            view_id: 'theme-wilson-ci',
+            type: 'interval',
+            kicker: 'WILSON 95% CI',
+            title: '多标签主题覆盖占比与 Wilson 95% 置信区间',
+            result_refs: ['multilabel-theme-series'],
+            data_ref: 'multilabel-theme-series',
+            format: 'percent',
+            input_scale: 'fraction',
+            digits: 1,
+            source: 'coded_corpus_quant.py（Wilson 95% CI）',
+            denominator: '全部 30 条已编码实名评论',
+          },
+          {
+            view_id: 'cooccurrence-lift',
+            type: 'bar',
+            kicker: 'CO-OCCURRENCE LIFT',
+            title: '冷萃香气足与提神不心悸呈最强正向共现',
+            result_refs: ['cooccurrence-matrix-series'],
+            data_ref: 'cooccurrence-matrix-series',
+            benchmark: 1.0,
+            benchmark_label: '独立基准 1.0',
+            digits: 2,
+            source: 'coded_corpus_quant.py（Lift）',
+            denominator: '全部 30 条已编码实名评论',
+          },
+        ],
+      },
+    ],
+    methodology: [
+      {
+        title: '混合研究量化口径',
+        content: ['方案确认（Plan Sign-off）：承接定性分析底表运行 coded_corpus_quant.py 算子完成多标签量化并保留原音证据回溯。'],
+      },
+    ],
+    next_steps: ['补采线下商超样本后复算。'],
+  }, null, 2), 'utf8');
+
+  const renRes = runNode(QUANTI_CLI, ['render', quantiRun], { cwd: quantiRun });
+  assert.equal(renRes.status, 0, `render failed:\n${renRes.stderr}\n${renRes.stdout}`);
+
+  const finRes = runNode(QUANTI_CLI, ['check', quantiRun, '--stage', 'final', '--json'], { cwd: quantiRun });
+  assert.equal(finRes.status, 0, `final check failed:\n${finRes.stdout}\n${finRes.stderr}`);
+  const finJson = JSON.parse(finRes.stdout);
+  assert.equal(finJson.handoff.registered, true);
+  assert.equal(finJson.handoff.inherited_blind_spots, 1);
+  assert.equal(finJson.handoff.analysis_dataset?.role, 'analysis_dataset');
+});
+
+

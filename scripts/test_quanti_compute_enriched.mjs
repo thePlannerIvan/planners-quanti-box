@@ -756,8 +756,11 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
 function makeClassificationAudit(recordIds, { status = 'passed', round2Agreed = true } = {}) {
   return {
     schema_version: '2.0',
-    sample_plan: '分层抽取边界与随机样本执行两轮语义复核。',
+    sample_plan: '分层抽取全量 4 条微样本执行两轮独立语义复核。',
     agreement_threshold: 0.85,
+    kappa_threshold: 0.75,
+    macro_f1_threshold: 0.8,
+    threshold_rationale: '项目确认：用于行级内容分类回写需满足一致率≥85%、Cohen κ≥0.75 且宏平均 F1≥0.80。',
     review_rounds: [
       {
         round: 1,
@@ -772,17 +775,11 @@ function makeClassificationAudit(recordIds, { status = 'passed', round2Agreed = 
           },
           {
             record_id: recordIds[1],
-            initial_label: '测评',
-            reviewed_label: '测评',
+            initial_label: '种草',
+            reviewed_label: '种草',
             agreed: true,
             note: '一致',
           },
-        ],
-      },
-      {
-        round: 2,
-        summary: '二轮复核',
-        sampled_rows: [
           {
             record_id: recordIds[2],
             initial_label: '测评',
@@ -793,9 +790,43 @@ function makeClassificationAudit(recordIds, { status = 'passed', round2Agreed = 
           {
             record_id: recordIds[3],
             initial_label: '种草',
+            reviewed_label: '种草',
+            agreed: true,
+            note: '一致',
+          },
+        ],
+      },
+      {
+        round: 2,
+        summary: '二轮复核',
+        sampled_rows: [
+          {
+            record_id: recordIds[0],
+            initial_label: '测评',
+            reviewed_label: '测评',
+            agreed: true,
+            note: '一致',
+          },
+          {
+            record_id: recordIds[1],
+            initial_label: '种草',
             reviewed_label: round2Agreed ? '种草' : '测评',
             agreed: round2Agreed,
             note: round2Agreed ? '一致' : '仍存在边界分歧',
+          },
+          {
+            record_id: recordIds[2],
+            initial_label: '测评',
+            reviewed_label: round2Agreed ? '测评' : '种草',
+            agreed: round2Agreed,
+            note: round2Agreed ? '一致' : '二轮分歧',
+          },
+          {
+            record_id: recordIds[3],
+            initial_label: '种草',
+            reviewed_label: '种草',
+            agreed: true,
+            note: '一致',
           },
         ],
       },

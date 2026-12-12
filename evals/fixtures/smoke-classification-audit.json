@@ -1,45 +1,91 @@
 {
   "schema_version": "2.0",
-  "sample_plan": "每类分层抽取边界与随机样本，执行两轮独立语义复核并记录 row_id 修正前后变化。",
+  "sample_plan": "每类分层抽取边界与随机样本，两轮各复核 5 条唯一 record_id 并记录规则修正前后变化。",
   "agreement_threshold": 0.85,
+  "kappa_threshold": 0.75,
+  "macro_f1_threshold": 0.8,
+  "min_samples_per_round": 5,
+  "threshold_rationale": "项目确认：渠道内容类型对比需同时满足原始一致率 >= 0.85、Cohen's κ >= 0.75 与宏平均 F1 >= 0.80。",
   "review_rounds": [
     {
       "round": 1,
       "summary": "首轮抽检发现 1 条边界样本需调整归类规则。",
       "sampled_rows": [
         {
-          "row_id": "r_smoke_0001",
+          "record_id": "r_smoke_0001",
           "initial_label": "种草",
           "reviewed_label": "测评",
           "agreed": false,
           "note": "含横向参数对比，首轮误判为普通种草"
         },
         {
-          "row_id": "r_smoke_0002",
+          "record_id": "r_smoke_0002",
           "initial_label": "开箱",
           "reviewed_label": "开箱",
           "agreed": true,
           "note": "语义清晰，一致"
+        },
+        {
+          "record_id": "r_smoke_0003",
+          "initial_label": "测评",
+          "reviewed_label": "测评",
+          "agreed": true,
+          "note": "实测数据充分，一致"
+        },
+        {
+          "record_id": "r_smoke_0004",
+          "initial_label": "种草",
+          "reviewed_label": "种草",
+          "agreed": true,
+          "note": "场景种草明确，一致"
+        },
+        {
+          "record_id": "r_smoke_0005",
+          "initial_label": "开箱",
+          "reviewed_label": "开箱",
+          "agreed": true,
+          "note": "首晒开箱明确，一致"
         }
       ]
     },
     {
       "round": 2,
-      "summary": "修正规则后第二轮抽检全部一致。",
+      "summary": "修正规则后第二轮 5 条抽检全部一致。",
       "sampled_rows": [
         {
-          "row_id": "r_smoke_0003",
+          "record_id": "r_smoke_0004",
+          "initial_label": "种草",
+          "reviewed_label": "种草",
+          "agreed": true,
+          "note": "复核一致"
+        },
+        {
+          "record_id": "r_smoke_0005",
+          "initial_label": "开箱",
+          "reviewed_label": "开箱",
+          "agreed": true,
+          "note": "复核一致"
+        },
+        {
+          "record_id": "r_smoke_0006",
           "initial_label": "测评",
           "reviewed_label": "测评",
           "agreed": true,
           "note": "修正后边界清晰，复核一致"
         },
         {
-          "row_id": "r_smoke_0004",
+          "record_id": "r_smoke_0007",
           "initial_label": "种草",
           "reviewed_label": "种草",
           "agreed": true,
           "note": "复核一致"
+        },
+        {
+          "record_id": "r_smoke_0008",
+          "initial_label": "测评",
+          "reviewed_label": "测评",
+          "agreed": true,
+          "note": "含参数对照，复核一致"
         }
       ]
     }
@@ -50,7 +96,9 @@
     "share_changed": 0.125,
     "class_shift_summary": "规则修正后 1/8 样本从种草调整为测评，主排序未翻转。"
   },
-  "disagreements": ["r_smoke_0001：含对比数据的种草笔记与测评边界需以是否出现显式对比维度判定"],
+  "disagreements": [
+    "r_smoke_0001：含对比数据的种草笔记与测评边界需以是否出现显式对比维度判定"
+  ],
   "baseline_alignment": {
     "has_baseline": false
   },

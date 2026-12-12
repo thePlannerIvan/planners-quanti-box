@@ -4,161 +4,40 @@
 ADR-0019 Sibling Sync Pair [excel-reader]:
   - 01-data-analysis/planners-quali-box/scripts/lib/read_excel.py
   - 01-data-analysis/planners-quanti-box/scripts/lib/read_excel.py
+Shared kernel: _shared/primitives/excel_core.py -> scripts/lib/excel_core.py
 Cross-repo parity test: _maintenance/test_shared_primitives_parity.mjs
 两仓显式 `--header-row` 统一采用面向人类的 1-based 行号（>= 1，首行为 1）；
 定量箱额外支持 `--header-row auto` 自动跳过标题/元信息/空行。
-
-Performance:
-  - Uses openpyxl(read_only=True, data_only=True) and xlrd(on_demand=True).
-  - Resolves target sheet from workbook sheetnames BEFORE reading any cell XML.
-  - Only streams full rows of the requested target sheet; unselected sheets
-    never materialize all rows (dimensions-only by default, or <=25-row
-    preview when --inspect-sheets / --meta-only is set).
 """
+from __future__ import annotations
 
 import argparse
-import datetime
 import json
-import math
 import os
 import re
 import sys
+from pathlib import Path
 
-PREVIEW_ROWS = 25
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
-METADATA_RE = re.compile(
-    r"(?:导出时间|导出日期|制表人|数据口径|统计周期|报表说明|单位[:：]|[:：]\s*\S+)"
+from excel_core import (  # noqa: E402
+    PREVIEW_ROWS,
+    SUPPORTED_XLS_EXTS,
+    detect_header_row,
+    is_empty_cell,
+    iter_xlrd_rows,
+    open_openpyxl_workbook,
+    open_xlrd_workbook,
+    parse_1based_header_row,
+    serialize_cell as _core_serialize_cell,
+    trim_trailing_empty,
 )
 
 
-def is_empty_cell(val):
-    if val is None:
-        return True
-    if isinstance(val, str) and val.strip() == "":
-        return True
-    return False
-
-
 def serialize_cell(val):
-    if val is None:
-        return ""
-    if isinstance(val, bool):
-        return val
-    if isinstance(val, datetime.datetime):
-        if val.hour == 0 and val.minute == 0 and val.second == 0 and val.microsecond == 0:
-            return val.strftime("%Y-%m-%d")
-        return val.strftime("%Y-%m-%dT%H:%M:%S")
-    if isinstance(val, datetime.date):
-        return val.strftime("%Y-%m-%d")
-    if isinstance(val, datetime.time):
-        return val.isoformat()
-    if isinstance(val, (int, float)):
-        if isinstance(val, float):
-            if math.isnan(val) or math.isinf(val):
-                return ""
-            if val.is_integer():
-                return int(val)
-        return val
-    return str(val).strip()
-
-
-def is_header_label_cell(val):
-    if is_empty_cell(val):
-        return False
-    if isinstance(val, (bool, int, float, datetime.date, datetime.datetime)):
-        return False
-    s = str(val).strip()
-    if not s or len(s) > 64:
-        return False
-    if METADATA_RE.search(s):
-        return False
-    if re.fullmatch(r"[-+]?[\d,]+(?:\.\d+)?%?", s):
-        return False
-    return True
-
-
-def is_data_like_cell(val):
-    if is_empty_cell(val):
-        return False
-    if isinstance(val, (bool, int, float, datetime.date, datetime.datetime)):
-        return True
-    s = str(val).strip()
-    if re.search(r"\d", s):
-        return True
-    return False
-
-
-def trim_trailing_empty(row):
-    end = len(row)
-    while end > 0 and is_empty_cell(row[end - 1]):
-        end -= 1
-    return row[:end]
-
-
-def detect_header_row(preview_rows):
-    """Return 1-based header row number (or None for empty sheet) and reason."""
-    preview = preview_rows[:PREVIEW_ROWS]
-    if not preview:
-        return None, "empty sheet"
-
-    non_empty_counts = [sum(1 for c in r if not is_empty_cell(c)) for r in preview]
-    max_cols = max(non_empty_counts) if non_empty_counts else 0
-    if max_cols == 0:
-        return None, "sheet contains only empty cells"
-
-    min_cols = 1 if max_cols == 1 else max(2, math.ceil(max_cols * 0.6))
-    best_idx = None
-    best_score = -1e9
-
-    for idx, row in enumerate(preview):
-        ne_vals = [c for c in row if not is_empty_cell(c)]
-        ne = len(ne_vals)
-        if ne < min_cols:
-            continue
-        str_vals = [str(c).strip() for c in ne_vals]
-        unique_ratio = len(set(str_vals)) / ne
-        if unique_ratio < 0.7:
-            continue
-        label_ratio = sum(1 for c in ne_vals if is_header_label_cell(c)) / ne
-        meta_hits = sum(1 for s in str_vals if METADATA_RE.search(s))
-        width_ratio = ne / max_cols
-
-        next_bonus = 0.0
-        for nxt in preview[idx + 1 : idx + 4]:
-            nxt_ne = [c for c in nxt if not is_empty_cell(c)]
-            if len(nxt_ne) >= max(1, math.floor(ne * 0.5)):
-                data_ratio = sum(1 for c in nxt_ne if is_data_like_cell(c)) / len(nxt_ne)
-                next_bonus = 2.0 + data_ratio * 2.0
-                break
-
-        score = (
-            width_ratio * 5.0
-            + label_ratio * 5.0
-            + unique_ratio * 2.0
-            + next_bonus
-            - meta_hits * 4.0
-            - idx * 0.08
-        )
-        if score > best_score:
-            best_score = score
-            best_idx = idx
-
-    if best_idx is None:
-        for idx, cnt in enumerate(non_empty_counts):
-            if cnt > 0:
-                best_idx = idx
-                break
-        if best_idx is None:
-            return None, "sheet contains only empty cells"
-        header_row = best_idx + 1
-        reason = f"fallback to first non-empty row {header_row}"
-    elif best_idx == 0:
-        header_row = 1
-        reason = "row 1 matched dense header criteria"
-    else:
-        header_row = best_idx + 1
-        reason = f"skipped {best_idx} title/metadata/blank row(s) before dense header at row {header_row}"
-    return header_row, reason
+    return _core_serialize_cell(val, strip_strings=True)
 
 
 def build_headers(header_cells, width):
@@ -173,18 +52,6 @@ def build_headers(header_cells, width):
         seen[base] = count
         headers.append(base if count == 1 else f"{base}__{count}")
     return headers
-
-
-def parse_header_row_arg(raw):
-    text = str(raw).strip()
-    if text.lower() == "auto":
-        return "auto"
-    if not re.fullmatch(r"\d+", text):
-        raise ValueError(f'--header-row 必须是 >= 1 的 1 基整数或 "auto"，收到：{raw}')
-    val = int(text)
-    if val < 1:
-        raise ValueError(f'--header-row 必须是 >= 1 的 1 基整数或 "auto"（首行为 1），收到：{raw}')
-    return val
 
 
 def stream_selected_sheet(row_iter, header_row_spec, *, start_row=1, meta_only=False, declared_max_row=None, declared_max_col=None):
@@ -286,7 +153,6 @@ def stream_selected_sheet(row_iter, header_row_spec, *, start_row=1, meta_only=F
             "data_row_count": len(data_rows),
         }
 
-    # Explicit 1-based header_row >= 1; caller may have started iteration at start_row == header_row
     header_row = int(header_row_spec)
     reason = f"explicit header_row={header_row}"
     header_cells = None
@@ -410,16 +276,7 @@ def resolve_sheet_index(sheet_names, sheet_arg):
 
 
 def process_xlsx(file_path, sheet_arg, header_row_spec, *, meta_only=False, inspect_sheets=False):
-    try:
-        import openpyxl  # type: ignore
-    except ImportError:
-        sys.stderr.write(
-            'Missing Python package "openpyxl" required to read .xlsx/.xlsm files. '
-            "Install with: python3 -m pip install openpyxl\n"
-        )
-        sys.exit(1)
-
-    wb = openpyxl.load_workbook(file_path, data_only=True, read_only=True)
+    wb = open_openpyxl_workbook(file_path)
     try:
         sheet_names = list(wb.sheetnames)
         if not sheet_names:
@@ -476,7 +333,6 @@ def process_xlsx(file_path, sheet_arg, header_row_spec, *, meta_only=False, insp
                     )
                 )
             else:
-                # Zero cell XML reads on unselected sheets during single-sheet load!
                 sheets_meta.append(
                     {
                         "index": idx,
@@ -495,36 +351,8 @@ def process_xlsx(file_path, sheet_arg, header_row_spec, *, meta_only=False, insp
         wb.close()
 
 
-def _iter_xlrd_rows(sheet, datemode, *, start_row=1, max_row=None):
-    import xlrd  # type: ignore
-
-    end_r = sheet.nrows if max_row is None else min(sheet.nrows, max_row)
-    for r_idx in range(start_row - 1, end_r):
-        row = []
-        for c_idx in range(sheet.ncols):
-            cell = sheet.cell(r_idx, c_idx)
-            if cell.ctype == xlrd.XL_CELL_DATE:
-                row.append(xlrd.xldate_as_datetime(cell.value, datemode))
-            elif cell.ctype == xlrd.XL_CELL_BOOLEAN:
-                row.append(bool(cell.value))
-            elif cell.ctype == xlrd.XL_CELL_EMPTY:
-                row.append(None)
-            else:
-                row.append(cell.value)
-        yield row
-
-
 def process_xls(file_path, sheet_arg, header_row_spec, *, meta_only=False, inspect_sheets=False):
-    try:
-        import xlrd  # type: ignore
-    except ImportError:
-        sys.stderr.write(
-            'Missing Python package "xlrd" required to read legacy .xls files. '
-            "Install with: python3 -m pip install xlrd\n"
-        )
-        sys.exit(1)
-
-    wb = xlrd.open_workbook(file_path, on_demand=True)
+    wb = open_xlrd_workbook(file_path)
     try:
         sheet_names = list(wb.sheet_names())
         if not sheet_names:
@@ -539,14 +367,14 @@ def process_xls(file_path, sheet_arg, header_row_spec, *, meta_only=False, inspe
                 try:
                     if meta_only:
                         max_r = PREVIEW_ROWS if header_row_spec == "auto" else int(header_row_spec)
-                        row_iter = _iter_xlrd_rows(sh, wb.datemode, start_row=1, max_row=max_r)
+                        row_iter = iter_xlrd_rows(sh, wb.datemode, start_row=1, max_row=max_r)
                         start_row = 1
                     elif header_row_spec != "auto":
                         start_row = int(header_row_spec)
-                        row_iter = _iter_xlrd_rows(sh, wb.datemode, start_row=start_row)
+                        row_iter = iter_xlrd_rows(sh, wb.datemode, start_row=start_row)
                     else:
                         start_row = 1
-                        row_iter = _iter_xlrd_rows(sh, wb.datemode, start_row=1)
+                        row_iter = iter_xlrd_rows(sh, wb.datemode, start_row=1)
                     selected_parsed = stream_selected_sheet(
                         row_iter,
                         header_row_spec,
@@ -572,7 +400,7 @@ def process_xls(file_path, sheet_arg, header_row_spec, *, meta_only=False, inspe
             elif inspect_sheets or meta_only:
                 sh = wb.sheet_by_index(idx)
                 try:
-                    preview_iter = _iter_xlrd_rows(sh, wb.datemode, start_row=1, max_row=PREVIEW_ROWS)
+                    preview_iter = iter_xlrd_rows(sh, wb.datemode, start_row=1, max_row=PREVIEW_ROWS)
                     sheets_meta.append(
                         preview_unselected_sheet(
                             preview_iter,
@@ -621,7 +449,7 @@ def main():
     args = parser.parse_args()
 
     try:
-        header_row_spec = parse_header_row_arg(args.header_row)
+        header_row_spec = parse_1based_header_row(args.header_row, allow_auto=True)
     except ValueError as exc:
         sys.stderr.write(f"{exc}\n")
         sys.exit(2)
@@ -641,7 +469,7 @@ def main():
                 meta_only=args.meta_only,
                 inspect_sheets=args.inspect_sheets,
             )
-        elif ext == ".xls":
+        elif ext in SUPPORTED_XLS_EXTS:
             engine, selected_idx, sheets_meta, selected_parsed = process_xls(
                 file_path,
                 args.sheet,

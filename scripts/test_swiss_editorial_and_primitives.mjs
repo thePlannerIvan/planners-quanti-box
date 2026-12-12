@@ -9,12 +9,16 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CHART_CRAFT_TOKENS,
   CHART_TYPES,
+  OKLCH_MINERAL_PALETTE,
   chartTableRows,
   estimateTextWidth,
   formatChartNumber,
@@ -22,6 +26,9 @@ import {
   formatTickValue,
   renderChartSvg,
   validateCompiledSvg,
+  wrapChartSubtitleLines,
+  wrapChartTitleLines,
+  wrapLabelLines,
 } from './lib/charts.mjs';
 import { compileMetrics, compileReportArtifacts } from './lib/render-core.mjs';
 
@@ -778,10 +785,24 @@ test('Slice 5B (T-04): Prototype-benchmarked Core 4 (diverging-bar, grouped-bar,
   assert.equal(parseViewBox(grpHorizSvg).w, 696, 'grouped-bar (horizontal) viewBox width must be 696');
   assertInlineFontSizesInRange(grpHorizSvg, 10, 11.5, 'grouped-bar-horizontal');
 
-  // 3. Normalized-stacked-bar (100% stacked)
+  // 3. Normalized-stacked-bar (100% stacked: <=3 categories & explicit grayscale lock use Mode 1 grayscale + #AE3A28)
+  const normStk3Svg = renderChartSvg({
+    type: 'normalized-stacked-bar',
+    title: '主主题 100% 三分类情感构成',
+    data: [
+      { label: 'T01 脚感舒适', n: 257, segments: [{ label: '正向', value: 75.5 }, { label: '中性或混合', value: 12.0 }, { label: '负向', value: 12.5 }] },
+      { label: 'T05 品控渠道', n: 216, segments: [{ label: '正向', value: 13.9 }, { label: '中性或混合', value: 43.5 }, { label: '负向', value: 42.6 }] },
+    ],
+  }, { resolveDatum, plainText });
+  assert.equal(parseViewBox(normStk3Svg).w, 696, 'normalized-stacked-bar (3-seg) viewBox width must be 696');
+  for (const hex of ['#2D2D2A', '#9A9A92', '#AE3A28']) {
+    assert.ok(normStk3Svg.toUpperCase().includes(hex), `3-segment normalized-stacked-bar missing Mode 1 fill ${hex}`);
+  }
+
   const normStkSvg = renderChartSvg({
     type: 'normalized-stacked-bar',
-    title: '主主题 100% 情感构成',
+    title: '主主题 100% 情感构成（显式灰阶）',
+    palette: 'grayscale',
     data: [
       { label: 'T01 脚感舒适', n: 257, segments: [{ label: '正向', value: 75.5 }, { label: '中性或混合', value: 10.9 }, { label: '咨询提问', value: 1.2 }, { label: '负向', value: 12.5 }] },
       { label: 'T05 品控渠道', n: 216, segments: [{ label: '正向', value: 13.9 }, { label: '中性或混合', value: 28.2 }, { label: '咨询提问', value: 15.3 }, { label: '负向', value: 42.6 }] },
@@ -791,7 +812,7 @@ test('Slice 5B (T-04): Prototype-benchmarked Core 4 (diverging-bar, grouped-bar,
   assert.equal(parseViewBox(normStkSvg).w, 696, 'normalized-stacked-bar viewBox width must be 696');
   assertInlineFontSizesInRange(normStkSvg, 10, 11.5, 'normalized-stacked-bar');
   for (const hex of CHART_CRAFT_TOKENS.grayscaleRamp.stacked4Step) {
-    assert.ok(normStkSvg.toUpperCase().includes(hex), `normalized-stacked-bar missing Mode 1 stacked4Step fill ${hex}`);
+    assert.ok(normStkSvg.toUpperCase().includes(hex), `normalized-stacked-bar (grayscale) missing Mode 1 stacked4Step fill ${hex}`);
   }
   for (const tick of ['>0%<', '>25%<', '>50%<', '>75%<', '>100%<']) {
     assert.ok(normStkSvg.includes(tick), `normalized-stacked-bar missing 25%-step axis tick ${tick}`);
@@ -1271,13 +1292,320 @@ test('Slice 6B (T-05): Advanced Batch B (strip, small-multiple-line, bubble, qua
     // Sole low-chroma restrained vermilion accent family
     '#AE3A28', '#DFB6AE', '#FAF2F0', '#8A2B1D',
   ]);
+  // Conditional >=4-category OKLCH architectural mineral hues (each independently verified C <= 0.055)
+  const ALLOWED_MINERAL_HEX = new Set([
+    '#425971', // Muted Slate Blue (L~0.455, C~0.048, H~250)
+    '#60785D', // Sage Olive (L~0.546, C~0.050, H~142)
+    '#A78F70', // Warm Ochre (L~0.664, C~0.052, H~74)
+    '#705970', // Muted Plum Stone (L~0.495, C~0.046, H~326)
+    '#6C9596', // Muted Teal Shale (L~0.640, C~0.045, H~198)
+    '#D1CCBC', // Linen Warm Stone (L~0.845, C~0.023, H~93)
+  ]);
   const foundHexes = [...new Set([...chartsSource.matchAll(/#[0-9A-Fa-f]{6}\b/g)].map((m) => m[0].toUpperCase()))];
-  const unexpectedHexes = foundHexes.filter((h) => !ALLOWED_MODE1_HEX.has(h));
+  const unexpectedHexes = foundHexes.filter((h) => !ALLOWED_MODE1_HEX.has(h) && !ALLOWED_MINERAL_HEX.has(h));
   assert.deepEqual(
     unexpectedHexes,
     [],
-    `charts.mjs must strictly use Mode 1 warm stone grayscale + single #AE3A28 vermilion; found unexpected hexes: ${unexpectedHexes.join(', ')}`,
+    `charts.mjs must strictly use Mode 1 warm stone grayscale + #AE3A28 vermilion + calibrated OKLCH mineral hues; found unexpected hexes: ${unexpectedHexes.join(', ')}`,
   );
+});
+
+function hexToOklchAndLuminance(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const lin = (c) => {
+    const s = c / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  const r = lin((n >> 16) & 255);
+  const g = lin((n >> 8) & 255);
+  const b = lin(n & 255);
+  const Y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const L = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+  const A = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+  const B = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+  const C = Math.hypot(A, B);
+  const H = ((Math.atan2(B, A) * 180) / Math.PI + 360) % 360;
+  return { L, C, H, Y };
+}
+
+test('Slice 7A (#04): Conditional OKLCH low-chroma mineral palette (C <= 0.055) activates ONLY on >=4 categories and never leaks into <=3 categories or grayscale-locked charts', () => {
+  assert.ok(Array.isArray(OKLCH_MINERAL_PALETTE) && OKLCH_MINERAL_PALETTE.length >= 6 && OKLCH_MINERAL_PALETTE.length <= 8);
+
+  const MINERAL_MULTI_HUES = ['#425971', '#60785D', '#A78F70', '#705970', '#6C9596', '#D1CCBC'];
+  const inkY = hexToOklchAndLuminance('#1A1A18').Y;
+
+  // 1. Back-calculate exact OKLCH C <= 0.055 and WCAG AA text contrast (>= 4.5:1) for every mineral entry
+  for (const entry of OKLCH_MINERAL_PALETTE) {
+    const hex = entry.hex.toUpperCase();
+    const { L, C, Y } = hexToOklchAndLuminance(hex);
+    if (hex !== '#AE3A28') {
+      assert.ok(C <= 0.055, `Mineral palette color ${entry.name} (${hex}) exceeded OKLCH chroma ceiling 0.055: C=${C.toFixed(4)}`);
+    }
+    assert.ok(L >= 0.25 && L <= 0.88, `Mineral palette color ${hex} lightness L=${L.toFixed(3)} out of editorial range`);
+    const textY = entry.textColor.toUpperCase() === '#FFFFFF' ? 1.0 : inkY;
+    const contrast = (Math.max(Y, textY) + 0.05) / (Math.min(Y, textY) + 0.05);
+    assert.ok(contrast >= 4.5, `Mineral color ${hex} paired text ${entry.textColor} contrast ${contrast.toFixed(2)} < 4.5:1`);
+  }
+
+  // 2. STRICT ZERO-LEAK GUARD on <=3-category charts and all 17 non-multi-category chart types + explicit grayscale lock
+  const strictBaselineCharts = [
+    { type: 'bar', title: 'bar-4rows', data: [{ label: 'A', value: 40, highlight: true }, { label: 'B', value: 30 }, { label: 'C', value: 20 }, { label: 'D', value: 10 }] },
+    { type: 'diverging-bar', title: 'div', data: [{ label: 'A', value: 20, highlight: true }, { label: 'B', value: -15 }] },
+    { type: 'dot', title: 'dot', data: [{ label: 'A', value: 12, highlight: true }, { label: 'B', value: 8 }] },
+    { type: 'dumbbell', title: 'dumb', data: [{ label: 'A', start: 10, end: 20, highlight: true }, { label: 'B', start: 15, end: 12 }] },
+    { type: 'slope', title: 'slope', data: [{ label: 'A', start: 10, end: 25, highlight: true }, { label: 'B', start: 20, end: 18 }] },
+    { type: 'histogram', title: 'hist', data: [{ bin_label: '0-10', count: 15, highlight: true }, { bin_label: '10-20', count: 9 }] },
+    { type: 'ecdf', title: 'ecdf', data: [{ x: 10, cumulative_pct: 0.25 }, { x: 30, cumulative_pct: 1.0 }] },
+    { type: 'box', title: 'box', data: [{ label: 'A', min: 10, q1: 20, median: 30, q3: 40, max: 50, highlight: true }] },
+    { type: 'interval', title: 'int', data: [{ label: 'A', low: 2, mid: 5, high: 8, highlight: true }] },
+    { type: 'strip', title: 'strip', data: [{ label: 'A', value: 10 }, { label: 'A', value: 15 }, { label: 'B', value: 8 }] },
+    { type: 'small-multiple-line', title: 'sm', data: [1, 2, 3, 4].map((k) => ({ label: `S${k}`, highlight: k === 1, points: [{ label: '1月', value: k * 5 }, { label: '2月', value: k * 6 }] })) },
+    { type: 'bubble', title: 'bub', data: [1, 2, 3, 4].map((k) => ({ label: `B${k}`, x: k * 10, y: k * 5, size: k * 20, highlight: k === 1 })) },
+    { type: 'quadrant', title: 'quad', x_benchmark: 25, y_benchmark: 12, data: [1, 2, 3, 4].map((k) => ({ label: `Q${k}`, x: k * 10, y: k * 5, highlight: k === 1 })) },
+    { type: 'waterfall', title: 'wf', data: [{ label: '期初', value: 100, kind: 'start' }, { label: '增', value: 30, kind: 'delta' }, { label: '减', value: -10, kind: 'delta' }, { label: '期末', value: 120, kind: 'total' }] },
+    { type: 'funnel', title: 'fn', data: [{ label: 'S1', value: 100 }, { label: 'S2', value: 60 }, { label: 'S3', value: 30 }, { label: 'S4', value: 15 }] },
+    { type: 'combo-bar-line', title: 'cb', data: [{ label: '1月', bar: 100, line: 12 }, { label: '2月', bar: 130, line: 15, highlight: true }] },
+    { type: 'heatmap', title: 'hm', data: [{ row: 'R1', column: 'C1', value: 10 }, { row: 'R1', column: 'C2', value: 40 }] },
+    // <= 3 categories on stacked-bar, normalized-stacked-bar, grouped-bar, line, scatter
+    { type: 'stacked-bar', title: 'stk-3', data: [{ label: '华东', segments: [{ label: '正向', value: 50 }, { label: '中性', value: 30 }, { label: '负向', value: 20 }] }] },
+    { type: 'normalized-stacked-bar', title: 'nstk-3', data: [{ label: '华东', segments: [{ label: '正向', value: 50 }, { label: '中性', value: 30 }, { label: '负向', value: 20 }] }] },
+    { type: 'grouped-bar', title: 'grp-3', highlight_series: 'C', data: [{ label: 'Q1', values: [{ series: 'A', value: 30 }, { series: 'B', value: 20 }, { series: 'C', value: 15 }] }] },
+    { type: 'line', title: 'line-3', data: ['A', 'B', 'C'].flatMap((s, si) => ['1月', '2月', '3月'].map((m, mi) => ({ series: s, label: m, value: 10 + si * 6 + mi * 3 }))) },
+    { type: 'scatter', title: 'scat-3', data: ['A', 'B', 'C'].flatMap((s, si) => [1, 2].map((k) => ({ series: s, label: `${s}${k}`, x: 10 * k + si * 5, y: 20 + si * 8 + k * 3 }))) },
+    // >= 4 categories WITH explicit grayscale lock
+    { type: 'stacked-bar', title: 'stk-5-gray', palette: 'grayscale', data: [{ label: '华东', segments: ['A', 'B', 'C', 'D', '负向'].map((s, i) => ({ label: s, value: 20 + i * 5 })) }] },
+    { type: 'grouped-bar', title: 'grp-4-gray', grayscale: true, data: [{ label: 'Q1', values: ['A', 'B', 'C', 'D'].map((s, i) => ({ series: s, value: 15 + i * 5 })) }] },
+  ];
+
+  for (const ch of strictBaselineCharts) {
+    const svg = renderChartSvg(ch, { resolveDatum, plainText }).toUpperCase();
+    for (const mHex of MINERAL_MULTI_HUES) {
+      assert.equal(
+        svg.includes(mHex),
+        false,
+        `Baseline/<=3-category chart "${ch.title}" (${ch.type}) leaked mineral multi-hue ${mHex}!`,
+      );
+    }
+  }
+
+  // 3. >= 4 unordered parallel categories automatically activate OKLCH mineral palette across stacked-bar, normalized-stacked-bar, grouped-bar, line, and scatter
+  const multiCatCharts = [
+    {
+      type: 'stacked-bar',
+      title: '五大触点声量构成堆叠图',
+      format: 'number',
+      digits: 0,
+      data: [
+        { label: '新品首发期', segments: [{ label: '专业评测', value: 420 }, { label: '达人种草', value: 310 }, { label: '社群口碑', value: 240 }, { label: '直播切片', value: 190 }, { label: '负向反馈', value: 85 }] },
+        { label: '大促爆发期', segments: [{ label: '专业评测', value: 360 }, { label: '达人种草', value: 490 }, { label: '社群口碑', value: 275 }, { label: '直播切片', value: 320 }, { label: '负向反馈', value: 110 }] },
+      ],
+    },
+    {
+      type: 'normalized-stacked-bar',
+      title: '五大品类人群心智归因 100% 构成',
+      data: [
+        { label: '一线新锐白领', segments: [{ label: '通勤轻便', value: 34 }, { label: '缓震护膝', value: 26 }, { label: '颜值百搭', value: 18 }, { label: '耐磨防滑', value: 14 }, { label: '性价比', value: 8 }] },
+        { label: '大众进阶跑者', segments: [{ label: '通勤轻便', value: 16 }, { label: '缓震护膝', value: 42 }, { label: '颜值百搭', value: 11 }, { label: '耐磨防滑', value: 21 }, { label: '性价比', value: 10 }] },
+      ],
+    },
+    {
+      type: 'grouped-bar',
+      title: '四大区域五大渠道复购率并列对比',
+      format: 'percent',
+      input_scale: 'percent',
+      digits: 1,
+      highlight_series: '品牌私域小程序',
+      data: [
+        { label: '华东大区', values: [{ series: '天猫官旗', value: 28.4 }, { series: '抖音自播', value: 19.2 }, { series: '京东自营', value: 24.6 }, { series: '线下直营', value: 31.5 }, { series: '品牌私域小程序', value: 38.2 }] },
+        { label: '华南大区', values: [{ series: '天猫官旗', value: 25.1 }, { series: '抖音自播', value: 21.8 }, { series: '京东自营', value: 22.0 }, { series: '线下直营', value: 29.4 }, { series: '品牌私域小程序', value: 35.6 }] },
+      ],
+    },
+    {
+      type: 'line',
+      title: '四大核心渠道季度留存率趋势对比',
+      format: 'percent',
+      input_scale: 'percent',
+      digits: 1,
+      highlight_series: '私域会员',
+      data: [
+        { series: '私域会员', label: 'Q1', value: 41.2 }, { series: '私域会员', label: 'Q2', value: 44.8 }, { series: '私域会员', label: 'Q3', value: 48.5 },
+        { series: '天猫官旗', label: 'Q1', value: 32.0 }, { series: '天猫官旗', label: 'Q2', value: 33.4 }, { series: '天猫官旗', label: 'Q3', value: 35.1 },
+        { series: '线下直营', label: 'Q1', value: 27.5 }, { series: '线下直营', label: 'Q2', value: 29.0 }, { series: '线下直营', label: 'Q3', value: 30.2 },
+        { series: '抖音直播', label: 'Q1', value: 16.4 }, { series: '抖音直播', label: 'Q2', value: 18.9 }, { series: '抖音直播', label: 'Q3', value: 19.8 },
+      ],
+    },
+    {
+      type: 'scatter',
+      title: '四大达人层级投放花费与点击转化率分布',
+      x_label: '单篇投放花费（元）',
+      y_label: '点击转化率',
+      x_format: 'currency',
+      x_unit: '元',
+      x_digits: 0,
+      y_format: 'percent',
+      y_input_scale: 'percent',
+      y_digits: 1,
+      data: [
+        { label: '垂类测评A', series: '垂类专业达人', x: 4200, y: 9.6 },
+        { label: '垂类测评B', series: '垂类专业达人', x: 5100, y: 8.9 },
+        { label: '腰部种草A', series: '腰部场景达人', x: 6800, y: 7.4 },
+        { label: '腰部种草B', series: '腰部场景达人', x: 7600, y: 6.8 },
+        { label: '剧情达人A', series: '泛娱乐剧情达人', x: 12500, y: 4.5 },
+        { label: '头部明星A', series: '头部泛生活达人', x: 24000, y: 3.1 },
+      ],
+    },
+  ];
+
+  for (const ch of multiCatCharts) {
+    const svg = renderChartSvg(ch, { resolveDatum, plainText }).toUpperCase();
+    const matchedMineral = MINERAL_MULTI_HUES.filter((h) => svg.includes(h));
+    assert.ok(
+      matchedMineral.length >= 2,
+      `>=4-category chart "${ch.title}" (${ch.type}) must activate multiple OKLCH mineral hues, found: ${matchedMineral.join(', ')}`,
+    );
+  }
+
+  // 4. End-to-end render + headless Chromium visual-smoke on all >=4-category mineral charts
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-mineral-smoke-'));
+  try {
+    const runDir = path.join(tmp, 'run');
+    fs.mkdirSync(runDir, { recursive: true });
+    const fxDir = path.join(ROOT, 'evals', 'fixtures');
+    const spec = JSON.parse(fs.readFileSync(path.join(fxDir, 'smoke-report-spec.json'), 'utf8'));
+    const results = JSON.parse(fs.readFileSync(path.join(fxDir, 'smoke-analysis-results.json'), 'utf8'));
+    const plan = JSON.parse(fs.readFileSync(path.join(fxDir, 'smoke-plan.json'), 'utf8'));
+    spec.tier = 'quick';
+    plan.tier = 'quick';
+    const extraCharts = multiCatCharts.map((def, idx) => {
+      const sid = `mineral-series-${idx + 1}`;
+      const vid = `mineral-view-${idx + 1}`;
+      results.results[sid] = { contract_id: 'channel-volume', kind: 'series', value: def.data };
+      plan.planned_views.push({ view_id: vid, relation: def.title, status: 'appendix', omission_reason: null });
+      const { data, ...rest } = def;
+      return {
+        view_id: vid,
+        result_refs: ['a-notes'],
+        data_ref: sid,
+        source: '测试样本 · 2026Q1',
+        denominator: '全量有效样本',
+        ...rest,
+      };
+    });
+    spec.facts.push({
+      fact_id: 'mineral-fact',
+      type: 'fact',
+      robustness_status: 'verified',
+      title: '多分类矿物色板验证事实',
+      text: '四类以上并列分类自动启用低饱和矿物色板。',
+      result_refs: extraCharts.map((c) => c.data_ref),
+      source: '测试样本',
+      limitations: [],
+    });
+    spec.sections.push({
+      id: 'appendix-mineral',
+      judgment_id: 'sensitivity-judgment',
+      appendix: true,
+      fact_refs: ['mineral-fact'],
+      charts: extraCharts,
+    });
+    const planText = JSON.stringify(plan, null, 2);
+    results.input.plan_sha256 = crypto.createHash('sha256').update(planText).digest('hex');
+    fs.writeFileSync(path.join(runDir, 'data-profile.json'), JSON.stringify({
+      schema_version: '2.0',
+      input: 'fixture',
+      snapshot: { sha256: results.input.data_snapshot_sha256, bytes: 128 },
+      row_count: 20,
+      column_count: 4,
+      columns: [{ name: 'channel', non_null: 20, missing: 0, inferred_type: 'string' }],
+    }, null, 2));
+    fs.writeFileSync(path.join(runDir, 'plan.json'), planText);
+    fs.writeFileSync(path.join(runDir, 'analysis-results.json'), JSON.stringify(results, null, 2));
+    fs.writeFileSync(path.join(runDir, 'report-spec.json'), JSON.stringify(spec, null, 2));
+
+    const quantiCli = path.join(ROOT, 'scripts', 'quanti.mjs');
+    const renderRes = spawnSync(process.execPath, [quantiCli, 'render', runDir], { encoding: 'utf8' });
+    assert.equal(renderRes.status, 0, `quanti render failed:\n${renderRes.stderr}\n${renderRes.stdout}`);
+    const smokeRes = spawnSync(process.execPath, [quantiCli, 'visual-smoke', runDir, '--json'], { encoding: 'utf8' });
+    assert.equal(smokeRes.status, 0, `quanti visual-smoke failed:\n${smokeRes.stderr}\n${smokeRes.stdout}`);
+    const smokeJson = JSON.parse(smokeRes.stdout);
+    assert.deepEqual(smokeJson.failures, []);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Slice 7B (#04): Quanti CJK balanced line-breaking & Kinsoku Shori across chart titles, subtitles, category labels, and callouts', () => {
+  // 1. wrapLabelLines avoids splitting semantic compounds ("危机"/"步骤"), leading "的", and 1-char orphan lines
+  const catLines = wrapLabelLines('处理罗永浩危机的三个步骤', 96, 11, 2);
+  assert.equal(catLines.length, 2, `expected 2 balanced category lines, got ${JSON.stringify(catLines)}`);
+  assert.equal(catLines.join(''), '处理罗永浩危机的三个步骤');
+  assert.ok(catLines.some((l) => l.includes('危机')), `category label must not split "危机": ${JSON.stringify(catLines)}`);
+  assert.equal(/^[的了与及，。、；：）》】」”%]/.test(catLines[1]), false, `line 2 must not start with particle or Kinsoku close punct: ${JSON.stringify(catLines)}`);
+  assert.equal(/[（《【「“]$/.test(catLines[0]), false, `line 1 must not end with Kinsoku open punct: ${JSON.stringify(catLines)}`);
+
+  // 2. Chart title & subtitle balanced CJK wrapping at 696px plate width
+  const longTitle = '一线城市官方旗舰店与垂类达人直播间在大促周期内的复购转化率显著分化（2026Q1，p=0.0001）';
+  const titleLines = wrapChartTitleLines(longTitle);
+  assert.ok(titleLines.length >= 2, `long Chinese chart title should wrap into >=2 balanced lines, got ${JSON.stringify(titleLines)}`);
+  assert.ok(titleLines.some((l) => l.includes('转化率')), `chart title must not split "转化率": ${JSON.stringify(titleLines)}`);
+  assert.ok(titleLines.some((l) => l.includes('0.0001')), `chart title must keep stat notation intact: ${JSON.stringify(titleLines)}`);
+  assert.ok([...titleLines.at(-1)].length >= 4, `chart title last line must not be a 1-char orphan: ${JSON.stringify(titleLines)}`);
+
+  const longSub = '统计口径：覆盖华东、华南、华北与西南四大核心战区共 1,250 篇有效商业测评样本（已严格剔除异常刷量订单、未完成履约退货记录及跨周期重复日志）';
+  const subLines = wrapChartSubtitleLines(longSub);
+  assert.ok(subLines.length >= 2, `long Chinese chart subtitle should wrap into >=2 balanced lines, got ${JSON.stringify(subLines)}`);
+  assert.equal(/^[，。、；：）》】」”]/.test(subLines[1]), false, `subtitle line 2 must obey Kinsoku no-line-start: ${JSON.stringify(subLines)}`);
+
+  // 3. Long Chinese in-chart callout wraps into 2 balanced <tspan> lines instead of single-line ellipsis truncation, and HTML figcaption renders balanced .cjk-line spans
+  const barWithLongText = {
+    type: 'grouped-bar',
+    title: longTitle,
+    subtitle: longSub,
+    format: 'percent',
+    input_scale: 'percent',
+    digits: 1,
+    highlight_series: '垂类直播间',
+    callout: {
+      target: '处理罗永浩危机的三个步骤',
+      series: '垂类直播间',
+      text: '垂类达人直播间在危机公关响应后的次月复购率较常规投放期跃升 +18.6%（p=0.0001）',
+    },
+    data: [
+      { label: '处理罗永浩危机的三个步骤', values: [{ series: '官方旗舰店', value: 21.4 }, { series: '垂类直播间', value: 39.8 }] },
+      { label: '高声量低转化渠道的预算重分配策略', values: [{ series: '官方旗舰店', value: 18.2 }, { series: '垂类直播间', value: 27.5 }] },
+    ],
+  };
+  const svg = renderChartSvg(barWithLongText, { resolveDatum, plainText });
+  const calloutMatch = svg.match(/<g class="editorial-callout">([\s\S]*?)<\/g>/);
+  assert.ok(calloutMatch, 'grouped-bar must render editorial-callout group');
+  assert.ok(calloutMatch[1].includes('<tspan'), `long Chinese callout must wrap into balanced <tspan> lines rather than truncating: ${calloutMatch[1]}`);
+  assert.ok(calloutMatch[1].includes('0.0001'), `wrapped callout must preserve full text including p=0.0001 without truncation: ${calloutMatch[1]}`);
+  assert.equal(svg.includes('>处理罗永浩危<'), false, 'x-axis category label must not split "危机" into "处理罗永浩危"');
+
+  // Verify HTML report figcaption renders balanced .cjk-line spans on multi-line plain titles/subtitles while preserving exact textContent
+  const fxDir = path.join(ROOT, 'evals', 'fixtures');
+  const specObj = JSON.parse(fs.readFileSync(path.join(fxDir, 'smoke-report-spec.json'), 'utf8'));
+  const resultsObj = JSON.parse(fs.readFileSync(path.join(fxDir, 'smoke-analysis-results.json'), 'utf8'));
+  const planText = fs.readFileSync(path.join(fxDir, 'smoke-plan.json'), 'utf8');
+  const planObj = JSON.parse(planText);
+  specObj.sections[0].charts[0].title = longTitle;
+  specObj.sections[0].charts[0].subtitle = longSub;
+  const specText = JSON.stringify(specObj);
+  const resultsText = JSON.stringify(resultsObj);
+  const compiled = compileReportArtifacts({
+    specText,
+    resultsText,
+    planText,
+    spec: specObj,
+    results: resultsObj,
+    plan: planObj,
+    templateHtml: fs.readFileSync(path.join(ROOT, 'assets', 'report-shell.html'), 'utf8'),
+  });
+  assert.equal(compiled.valid, true);
+  assert.ok(compiled.html.includes('class="cjk-line"'), 'long Chinese chart title/subtitle in HTML figcaption must emit balanced .cjk-line spans');
 });
 
 test('Slice 6 (T-06): SKILL.md, references/, README.md, and gallery pass full Deprecation Sweep & GLOSSARY alignment', () => {
@@ -1338,19 +1666,31 @@ test('Slice 6 (T-06): SKILL.md, references/, README.md, and gallery pass full De
 
   // 5. README.md, references/, report-shell.html & build_chart_gallery.mjs hygiene (zero leaked internal prototype/migration labels)
   const shellHtml = readDoc('assets/report-shell.html');
-  assert.ok(readmeMd.includes('15 套'), 'README.md must reflect all 15 regression suites');
-  assert.equal(/11 套/.test(readmeMd), false, 'README.md must not retain stale 11-suite count');
+  const adr0002 = readDoc('docs/adr/0002-progressive-briefing-and-restrained-editorial-chart-craft.md');
+  const glossaryMd = readDoc('GLOSSARY.md');
+  assert.ok(adr0002.includes('≤3') && adr0002.includes('≥4') && adr0002.includes('OKLCH'), 'ADR-0002 must document <=3 grayscale vs >=4 OKLCH mineral palette boundary');
+  assert.ok(glossaryMd.includes('≤3') && glossaryMd.includes('≥4') && glossaryMd.includes('OKLCH'), 'GLOSSARY.md must document <=3 grayscale vs >=4 OKLCH mineral palette boundary');
+  assert.ok(readmeMd.includes('17 套'), 'README.md must reflect all 17 regression suites');
+  assert.equal(/11 套|15 套/.test(readmeMd), false, 'README.md must not retain stale 11/15-suite count');
   assert.equal(/#B8321A/i.test(gallerySrc), false, 'evals/build_chart_gallery.mjs must not retain retired #B8321A');
   assert.equal(/#FAF1EF/i.test(shellHtml), false, 'report-shell.html must unify --accent-soft to #FAF2F0 (zero #FAF1EF)');
   for (const [label, content] of [
+    ['SKILL.md', skillMd],
     ['README.md', readmeMd],
     ['references/chart-selection.md', chartDoc],
     ['references/stages.md', stagesDoc],
+    ['references/analytical-compass.md', readDoc('references/analytical-compass.md')],
+    ['references/stats-templates/README.md', readDoc('references/stats-templates/README.md')],
+    ['references/domain-packs/social-commercial.md', readDoc('references/domain-packs/social-commercial.md')],
+    ['references/domain-packs/survey-tracking.md', readDoc('references/domain-packs/survey-tracking.md')],
+    ['references/domain-packs/coding-and-clustering.md', readDoc('references/domain-packs/coding-and-clustering.md')],
+    ['docs/adr/0002-progressive-briefing-and-restrained-editorial-chart-craft.md', adr0002],
+    ['docs/adr/0004-thin-compass-thick-compute-and-behavioral-gates.md', readDoc('docs/adr/0004-thin-compass-thick-compute-and-behavioral-gates.md')],
     ['assets/report-shell.html', shellHtml],
     ['evals/build_chart_gallery.mjs', gallerySrc],
   ]) {
     assert.equal(/\bMode 1\b/.test(content), false, `${label} must not leak internal prototype label "Mode 1"`);
-    assert.equal(/账本|样本账目|来源索引|护栏|闸门|围栏|防线|审阅页|审计副本|Storyline 工作台|核查工作台/.test(content), false, `${label} must not contain GLOSSARY _Avoid_ terms`);
+    assert.equal(/编码语料|账本|样本账目|来源索引|护栏|闸门|围栏|防线|审阅页|审计副本|Storyline 工作台|核查工作台/.test(content), false, `${label} must not contain GLOSSARY _Avoid_ terms`);
   }
   assert.equal(/retired #111 dark slab/i.test(shellHtml), false, 'report-shell.html must not leak migration comment "(retired #111 dark slab)"');
 });

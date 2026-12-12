@@ -2,7 +2,7 @@
 /**
  * planners-quanti-box 唯一回归验收总入口。
  *
- * 一次顺序执行全部 16 套确定性单元 / 契约 / 22 图表 / 瑞士出版视觉与薄原语 / 无头 Chromium 29 图巡检 / 端到端管线 / 行级衍生列回写与验真 / 跨箱混合接力 / 交付后空间批注 / 防内置审阅缝 / 公共模组适配器 / 深度加固 / ESM+Excel+热点性能 / Python 精确统计 / 零依赖种子性质测试。
+ * 一次顺序执行全部 17 套确定性单元 / 9 套统计算子数学真值 / 契约 / 22 图表 / 瑞士出版视觉与薄原语 / 无头 Chromium 29 图巡检 / 端到端管线 / 行级衍生列回写与验真 / 跨箱混合接力 / 交付后空间批注 / 防内置审阅缝 / 公共模组适配器 / 深度加固 / ESM+Excel+热点性能 / Python 精确统计 / 零依赖种子性质测试。
  *
  * 用法：
  *   node evals/run.mjs
@@ -16,12 +16,13 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
 
 if (process.argv.includes('--help') || process.argv.includes('-h')) {
-  console.log('用法：node evals/run.mjs\n\n一次运行 planners-quanti-box 全部 16 套回归测试（零外部 npm 依赖）。');
+  console.log('用法：node evals/run.mjs\n\n一次运行 planners-quanti-box 全部 17 套回归测试（零外部 npm 依赖）。');
   process.exit(0);
 }
 
 const SUITES = [
   { name: 'ingest & compute (dirty data, Excel, viability, dedup, trace, stats templates)', script: 'scripts/test_quanti_ingest_compute.mjs' },
+  { name: 'stats operators math ground-truth (9 operators: 5 core + PVM/LMDI/Kitagawa, Gini/HHI/Whale, Kish/NPS, analysis-dataset quant)', script: 'scripts/test_stats_operators_math.mjs' },
   { name: 'compute enriched dataset write-back (QUANTI_DERIVED_OUT left-join, realpathSync guards, collision rules, exploratory_columns, tamper verify)', script: 'scripts/test_quanti_compute_enriched.mjs' },
   { name: 'check & handoff (10->4 collapse, 8 hard gates, MD sync, verified_analysis)', script: 'scripts/test_quanti_check_and_handoff.mjs' },
   { name: 'mixed-method handoff (Quali analysis-dataset / legacy coded-corpus + evidence_id -> Quanti + 3-hop & anti-summary)', script: 'scripts/test_mixed_handoff.mjs' },

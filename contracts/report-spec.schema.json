@@ -243,6 +243,11 @@
                 "highlight": { "type": "string" },
                 "x_label": { "type": "string" },
                 "y_label": { "type": "string" },
+                "scale": { "enum": ["linear", "log"] },
+                "x_scale": { "enum": ["linear", "log"] },
+                "y_scale": { "enum": ["linear", "log"] },
+                "palette": { "enum": ["auto", "grayscale", "mineral"] },
+                "grayscale": { "type": "boolean" },
                 "data_ref": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" }
               },
               "additionalProperties": true

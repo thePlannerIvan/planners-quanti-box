@@ -7,9 +7,9 @@
  * 3. series 序列点禁止标量 metric 覆盖（QT10）与指标口径契约/结果绑定混淆拦截；
  * 4. 正文未绑定裸数字扫描（facts / judgments / hero / sections / KPI，豁免日期年份序号与 {{metric:*}}）；
  * 5. planned_views[] 闭环（keep 视图必须成图或写明 omission_reason，禁止渲染 rejected 视图）；
- * 6. failed 事实禁止进入判断；语言无关分类审计（classification_enabled 或中英文分类方法名）强制 row_id 绑定、双轮复核与 exploratory 降级锁；
+ * 6. failed 事实禁止进入判断；行为触发分类复核（plan.classification_enabled=true 或存在 classification-audit.json）强制 record_id/row_id 绑定、双轮复核、机会校正一致率（Cohen's κ）与宏平均 F1 门槛及 exploratory 降级锁；
  * 7. computation_trace 哈希防篡改与脚本漂移校验（委托 compute-core.mjs）；
- * 8. 方案确认（Plan Sign-off）确认范围记录校验 + 无因果识别设计时的因果越界断言拦截。
+ * 8. 方案确认（Plan Sign-off）确认范围记录校验 + 实质化因果诊断凭证核验与无凭证因果越界断言拦截。
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -103,9 +103,16 @@ function slugifySourceId(absPath) {
 
 const FORBIDDEN_POINT_BINDINGS = new Set(FORBIDDEN_POINT_KEYS);
 
-const CLASSIFICATION_METHOD_RE = /classification|categoriz|label|tagg|coding|分类|打标|归类|标注|分层/i;
-const CAUSAL_METHOD_RE = /experiment|causal|rct|ab[-_ ]?test|did|diff-in-diff|rdd|instrumental|quasi-exp|因果实验|准实验|随机对照|AB测试|A\/B/i;
 const CAUSAL_DESIGN_ALLOWED = new Set(['rct', 'ab-test', 'did', 'rdd', 'iv', 'quasi-experimental']);
+const CAUSAL_DIAGNOSTIC_KEY_RE = /(?:^|[-_])(srm|sample[-_]?ratio|pretrend|pre[-_]?trend|parallel[-_]?trend|balance|covariate[-_]?balance|smd|placebo|falsification|sensitivity|mccrary|first[-_]?stage|weak[-_]?iv|overid|hausman|bandwidth|window[-_]?check|randomization)(?:$|[-_])/i;
+const CAUSAL_DIAGNOSTIC_IV_RELEVANCE_RE = /(?:^|[-_])(first[-_]?stage|weak[-_]?iv)(?:$|[-_])/i;
+const CAUSAL_DIAGNOSTIC_IV_F_RE = /(?:^|[-_])(f|f[-_]?stat|f[-_]?statistic|stat|wald|kleibergen[-_]?paap|cragg[-_]?donald)(?:$|[-_])/i;
+const CAUSAL_DIAGNOSTIC_EXPLICIT_P_RE = /(?:^|[-_])(p|pval|p[-_]?val|p[-_]?value)(?:$|[-_])/i;
+const CAUSAL_DIAGNOSTIC_PVALUE_KEY_RE = /(?:^|[-_])(srm|sample[-_]?ratio|pretrend|pre[-_]?trend|parallel[-_]?trend|placebo|falsification|mccrary|overid|hausman|randomization)(?:$|[-_])/i;
+const CAUSAL_DIAGNOSTIC_SMD_KEY_RE = /(?:^|[-_])(smd|balance|covariate[-_]?balance)(?:$|[-_])/i;
+const CAUSAL_DIAGNOSTIC_NON_P_STAT_RE = /(?:^|[-_])(stat|chi2|z[-_]?stat|t[-_]?stat|f[-_]?stat|count|n|ratio|diff|bias|se|std)(?:$|[-_])/i;
+const CAUSAL_DIAGNOSTIC_PASS_RE = /^(?:pass|passed|ok|verified|balanced|valid|通过)$/i;
+const CAUSAL_DIAGNOSTIC_FAIL_RE = /^(?:fail|failed|rejected|violated|imbalanced|invalid|不通过|未通过)$/i;
 const CONFIRMATION_SCOPE_RE = /确认范围|确认口径|批准范围|方案确认|已确认|未批准|confirmation\s*scope|approved\s*scope/i;
 
 const CAUSAL_NEGATION_RE = /(?:不证明|不能证明|无法证明|不足以证明|未证明|不构成因果|非因果|不是因果|不等于因果|不代表因果|不解释为.{0,8}因果|不做因果|无法做因果|禁止.{0,8}因果|不承诺因果|并非.{0,6}导致|并不导致|未必导致|不意味着.{0,6}导致|不能判断.{0,6}原因|不证明.{0,8}原因|cannot prove|does not prove|do not prove|not prove|not causal|no causal|non-causal)/i;
@@ -294,42 +301,169 @@ export function findCausalOverclaims(text) {
   return hits;
 }
 
-function hasCausalIdentificationDesign(plan) {
-  if (!plan) return false;
-  if (plan.causal_design && CAUSAL_DESIGN_ALLOWED.has(plan.causal_design)) return true;
-  const methods = [plan.primary_method, ...(plan.secondary_methods ?? [])].filter(Boolean).join(' ');
-  return CAUSAL_METHOD_RE.test(methods);
+function hasDeclaredCausalDesign(plan) {
+  return Boolean(plan?.causal_design && CAUSAL_DESIGN_ALLOWED.has(plan.causal_design));
+}
+
+export function classifyDiagnosticResult(id, entry) {
+  if (!entry || typeof entry !== 'object') return 'unknown';
+  const key = String(id ?? '');
+  const isIvRelevanceKey = CAUSAL_DIAGNOSTIC_IV_RELEVANCE_RE.test(key);
+
+  if (entry.kind === 'scalar') {
+    if (entry.value === false) return 'fail';
+    if (typeof entry.value === 'string' && CAUSAL_DIAGNOSTIC_FAIL_RE.test(entry.value.trim())) return 'fail';
+  }
+  if (entry.computation_trace && typeof entry.computation_trace === 'object') {
+    if (entry.computation_trace.passed === false) return 'fail';
+    if (CAUSAL_DIAGNOSTIC_FAIL_RE.test(String(entry.computation_trace.status ?? '').trim())) return 'fail';
+  }
+  if (entry.kind === 'series' && Array.isArray(entry.value)) {
+    const anySeriesFail = entry.value.some((it) => {
+      if (!it || typeof it !== 'object') return false;
+      if (it.passed === false || CAUSAL_DIAGNOSTIC_FAIL_RE.test(String(it.status ?? '').trim())) return true;
+      if (isIvRelevanceKey) {
+        if (typeof it.f_stat === 'number' && Number.isFinite(it.f_stat) && it.f_stat < 10) return true;
+        if (typeof it.f === 'number' && Number.isFinite(it.f) && it.f < 10) return true;
+        if (typeof it.p_value === 'number' && Number.isFinite(it.p_value) && (it.p_value < 0 || it.p_value >= 0.05)) return true;
+        return false;
+      }
+      if (typeof it.p_value === 'number' && Number.isFinite(it.p_value) && (it.p_value < 0.05 || it.p_value > 1)) return true;
+      if (typeof it.smd === 'number' && Number.isFinite(it.smd) && Math.abs(it.smd) > 0.1) return true;
+      return false;
+    });
+    if (anySeriesFail) return 'fail';
+  }
+
+  let numericStatus = 'unknown';
+  if (entry.kind === 'scalar' && typeof entry.value === 'number' && Number.isFinite(entry.value)) {
+    const isExplicitP = CAUSAL_DIAGNOSTIC_EXPLICIT_P_RE.test(key);
+    if (isIvRelevanceKey) {
+      // IV first-stage / weak-IV test rejects weak-instrument null when F >= 10 or p < 0.05
+      if (isExplicitP) {
+        if (entry.value < 0 || entry.value >= 0.05) return 'fail';
+        numericStatus = 'pass';
+      } else if (CAUSAL_DIAGNOSTIC_IV_F_RE.test(key)) {
+        if (entry.value < 10) return 'fail';
+        numericStatus = 'pass';
+      }
+    } else {
+      const isSmdKey = CAUSAL_DIAGNOSTIC_SMD_KEY_RE.test(key) && !isExplicitP;
+      const isPvalKey = isExplicitP
+        || (CAUSAL_DIAGNOSTIC_PVALUE_KEY_RE.test(key) && !isSmdKey && !CAUSAL_DIAGNOSTIC_NON_P_STAT_RE.test(key));
+
+      if (isPvalKey) {
+        if (entry.value < 0.05 || entry.value > 1) return 'fail';
+        numericStatus = 'pass';
+      } else if (isSmdKey) {
+        if (Math.abs(entry.value) > 0.1) return 'fail';
+        numericStatus = 'pass';
+      }
+    }
+  }
+
+  if (entry.kind === 'scalar') {
+    if (entry.value === true) return 'pass';
+    if (typeof entry.value === 'string' && CAUSAL_DIAGNOSTIC_PASS_RE.test(entry.value.trim())) return 'pass';
+  }
+  if (entry.computation_trace && typeof entry.computation_trace === 'object') {
+    if (entry.computation_trace.passed === true) return 'pass';
+    if (CAUSAL_DIAGNOSTIC_PASS_RE.test(String(entry.computation_trace.status ?? '').trim())) return 'pass';
+  }
+  if (numericStatus === 'pass') return 'pass';
+  if (entry.kind === 'series' && Array.isArray(entry.value) && entry.value.length > 0) {
+    const hasSeriesPass = entry.value.some((it) => {
+      if (!it || typeof it !== 'object') return false;
+      if (it.passed === true || CAUSAL_DIAGNOSTIC_PASS_RE.test(String(it.status ?? '').trim())) return true;
+      if (isIvRelevanceKey) {
+        if (typeof it.f_stat === 'number' && Number.isFinite(it.f_stat) && it.f_stat >= 10) return true;
+        if (typeof it.f === 'number' && Number.isFinite(it.f) && it.f >= 10) return true;
+        if (typeof it.p_value === 'number' && Number.isFinite(it.p_value) && it.p_value >= 0 && it.p_value < 0.05) return true;
+        return false;
+      }
+      if (typeof it.p_value === 'number' && Number.isFinite(it.p_value) && it.p_value >= 0.05 && it.p_value <= 1) return true;
+      if (typeof it.smd === 'number' && Number.isFinite(it.smd) && Math.abs(it.smd) <= 0.1) return true;
+      return false;
+    });
+    if (hasSeriesPass) return 'pass';
+  }
+  return 'unknown';
+}
+
+function evaluateCausalDiagnostics(plan, results) {
+  const resultMap = results?.results ?? {};
+  const diag = plan?.causal_diagnostics;
+
+  if (diag && typeof diag === 'object') {
+    if (diag.verified !== true) {
+      return {
+        ok: false,
+        reason: `plan.causal_design="${plan.causal_design}" 的 causal_diagnostics.verified 未确认通过（verified=${String(diag.verified)}），禁止豁免因果越界拦截`,
+      };
+    }
+    const ids = Array.isArray(diag.result_ids) ? diag.result_ids.filter((id) => !isBlank(id)) : [];
+    if (ids.length === 0) {
+      return {
+        ok: false,
+        reason: `plan.causal_design="${plan.causal_design}" 的 causal_diagnostics 缺少绑定到 analysis-results.json 的 result_ids[]`,
+      };
+    }
+    const missingIds = ids.filter((id) => !Object.prototype.hasOwnProperty.call(resultMap, id));
+    if (missingIds.length > 0) {
+      return {
+        ok: false,
+        reason: `plan.causal_diagnostics.result_ids 引用了 analysis-results.json 中不存在的诊断项：${missingIds.join(', ')}`,
+      };
+    }
+    const nonDiagnosticIds = ids.filter((id) => !CAUSAL_DIAGNOSTIC_KEY_RE.test(id));
+    if (nonDiagnosticIds.length > 0) {
+      return {
+        ok: false,
+        reason: `plan.causal_diagnostics.result_ids 包含非因果诊断键（禁止用普通业务指标充当因果诊断凭证）：${nonDiagnosticIds.join(', ')}`,
+      };
+    }
+    const verdicts = ids.map((id) => ({ id, status: classifyDiagnosticResult(id, resultMap[id]) }));
+    const failedIds = verdicts.filter((v) => v.status === 'fail').map((v) => v.id);
+    if (failedIds.length > 0) {
+      return {
+        ok: false,
+        reason: `plan.causal_diagnostics.result_ids 指向的诊断项检验未通过：${failedIds.join(', ')}`,
+      };
+    }
+    const unverifiedIds = verdicts.filter((v) => v.status !== 'pass').map((v) => v.id);
+    if (unverifiedIds.length > 0) {
+      return {
+        ok: false,
+        reason: `plan.causal_diagnostics.result_ids 指向的诊断项缺少显式通过状态或合规统计检验值（平衡/SRM/前趋势需 p >= 0.05 或 |SMD| <= 0.1；IV 一阶段需 F >= 10 或 p < 0.05；或显式 passed=true）：${unverifiedIds.join(', ')}`,
+      };
+    }
+    return { ok: true, evidence: ids };
+  }
+
+  const recognized = Object.entries(resultMap)
+    .filter(([id]) => CAUSAL_DIAGNOSTIC_KEY_RE.test(id))
+    .map(([id, entry]) => ({ id, status: classifyDiagnosticResult(id, entry) }));
+  const failedKeys = recognized.filter((r) => r.status === 'fail').map((r) => r.id);
+  if (failedKeys.length > 0) {
+    return {
+      ok: false,
+      reason: `analysis-results.json 中的因果识别诊断项未通过（${failedKeys.join(', ')}），禁止豁免因果越界拦截`,
+    };
+  }
+  const passingKeys = recognized.filter((r) => r.status === 'pass').map((r) => r.id);
+  if (passingKeys.length > 0) {
+    return { ok: true, evidence: passingKeys };
+  }
+
+  return {
+    ok: false,
+    reason: `plan.causal_design="${plan.causal_design}" 未提供已验证的因果诊断凭证（请在 analysis-results.json 落盘 SRM / pretrend / balance / smd / placebo / sensitivity 诊断结果，并在 plan.causal_diagnostics 中绑定 result_ids 与 verified=true，或以显式通过状态的诊断键落盘）`,
+  };
 }
 
 function isClassificationTriggered(plan, hasAuditFile) {
   if (hasAuditFile) return true;
-  if (!plan) return false;
-  if (plan.classification_enabled === true) return true;
-  const methods = [plan.primary_method, ...(plan.secondary_methods ?? [])].filter(Boolean).join(' ');
-  return CLASSIFICATION_METHOD_RE.test(methods);
-}
-
-function collectNormalizedRowIds(runDir, manifest) {
-  if (!manifest || !Array.isArray(manifest.tables)) return null;
-  const ids = new Set();
-  const manifestDir = runDir;
-  for (const tbl of manifest.tables) {
-    const abs = path.resolve(manifestDir, tbl.path);
-    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
-    const content = fs.readFileSync(abs, 'utf8');
-    for (const line of content.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const obj = JSON.parse(trimmed);
-        if (obj && typeof obj.record_id === 'string') ids.add(obj.record_id);
-        if (obj && typeof obj.row_id === 'string') ids.add(obj.row_id);
-      } catch {
-        // Ignore non-JSON lines if any
-      }
-    }
-  }
-  return ids;
+  return plan?.classification_enabled === true;
 }
 
 async function validateSourceIndex(runDir, manifest, plan, options, record, warnings) {
@@ -455,8 +589,8 @@ async function validateSourceIndex(runDir, manifest, plan, options, record, warn
   return siDoc;
 }
 
-function validateClassificationGate(runDir, plan, spec, manifest, record) {
-  const evalRes = evaluateClassificationAuditFile(runDir);
+function validateClassificationGate(runDir, plan, spec, manifest, record, warnings) {
+  const evalRes = evaluateClassificationAuditFile(runDir, { manifest });
   if (!isClassificationTriggered(plan, evalRes.exists)) return;
 
   if (!evalRes.exists) {
@@ -464,7 +598,7 @@ function validateClassificationGate(runDir, plan, spec, manifest, record) {
       'classification_audit_missing',
       'classification run has row-level classification-audit.json',
       false,
-      '已启用文本分类（plan.classification_enabled=true 或方法含中英文分类关键词），必须提供两轮行级抽样复核文件 classification-audit.json',
+      '已启用文本分类（plan.classification_enabled=true），必须提供两轮行级抽样复核文件 classification-audit.json',
     );
     return;
   }
@@ -479,12 +613,18 @@ function validateClassificationGate(runDir, plan, spec, manifest, record) {
     audit,
     roundNums,
     hasTwoDistinctRounds,
+    duplicateRowRounds,
     inconsistentRows,
+    hasNormalizedTableIds,
+    unknownRowIds,
+    requiredMinSamples,
+    underSampledRounds,
     finalRound,
-    finalAgreement,
-    threshold,
+    metrics,
+    thresholdDeclared,
     hasBaseline,
     baselineComplete,
+    failedReasons,
     meetsAllThresholds,
     passed: effectivePassed,
   } = evalRes;
@@ -497,30 +637,65 @@ function validateClassificationGate(runDir, plan, spec, manifest, record) {
   );
 
   record(
+    'classification_duplicate_row_id',
+    'classification sampled_rows use unique record_ids/row_ids within each round',
+    duplicateRowRounds.length === 0,
+    duplicateRowRounds.length
+      ? `classification-audit.json 单轮内存在重复 record_id/row_id（禁止重复计数虚增抽样量）：${duplicateRowRounds.join('; ')}`
+      : '',
+  );
+
+  record(
     'classification_row_consistency',
     'classification sampled_rows agreed flags match initial vs reviewed labels',
     inconsistentRows.length === 0,
     inconsistentRows.length ? `抽样行 agreed 与标签是否一致矛盾：${inconsistentRows.join('; ')}` : '',
   );
 
-  // Verify every sampled record_id / row_id exists in real normalized dataset (when dataset-manifest.json exists)
-  const realRowIds = collectNormalizedRowIds(runDir, manifest);
-  if (realRowIds && realRowIds.size > 0) {
-    const unknownRowIds = [];
-    for (const round of audit.review_rounds) {
-      for (const row of round.sampled_rows) {
-        const sampleKey = row.record_id ?? row.row_id;
-        if (!realRowIds.has(sampleKey)) {
-          unknownRowIds.push(`round${round.round}:${sampleKey}`);
-        }
-      }
-    }
+  if (hasNormalizedTableIds) {
     record(
       'classification_unknown_row_id',
       'all classification sampled_rows bind real normalized record_ids/row_ids',
       unknownRowIds.length === 0,
       unknownRowIds.length ? `classification-audit.json 引用了规范化表中不存在的 record_id/row_id：${unknownRowIds.join(', ')}` : '',
     );
+  }
+
+  if (underSampledRounds.length > 0 && audit.status !== 'passed') {
+    warnings?.push(
+      `classification-audit.json 每轮唯一抽样行数低于正式放行门槛（要求至少 ${requiredMinSamples} 行：${underSampledRounds.join('; ')}），已保持 ${audit.status} 降级锁定`,
+    );
+  } else {
+    record(
+      'classification_min_samples',
+      'each classification review round meets minimum unique sample size',
+      underSampledRounds.length === 0,
+      underSampledRounds.length
+        ? `classification-audit.json 每轮唯一抽样行数不足（当前数据集要求每轮至少 ${requiredMinSamples} 行）：${underSampledRounds.join('; ')}`
+        : '',
+    );
+  }
+
+  if (audit.status === 'passed' && !thresholdDeclared) {
+    record(
+      'classification_threshold_undeclared',
+      'classification audit claiming passed declares explicit kappa_threshold, macro_f1_threshold, and threshold_rationale',
+      false,
+      'classification-audit.json 宣称 status="passed" 时必须显式声明机会校正项目门槛（kappa_threshold > 0、macro_f1_threshold > 0）与 threshold_rationale，禁止仅凭原始一致率或隐式默认门槛放行',
+    );
+  }
+
+  if (metrics.singleClassTrivial) {
+    if (audit.status === 'passed') {
+      record(
+        'classification_single_class_trivial',
+        'classification audit final round has multi-class variation (not single_class_trivial)',
+        false,
+        `第 ${finalRound.round} 轮初判与复核全部落入单一类别（single_class_trivial，kappa=0），无法证明多类区分能力，禁止 status="passed"`,
+      );
+    } else {
+      warnings?.push(`classification-audit.json 第 ${finalRound.round} 轮仅观测到单一类别（single_class_trivial，kappa=0），已保持非正式降级状态`);
+    }
   }
 
   if (hasBaseline) {
@@ -535,9 +710,9 @@ function validateClassificationGate(runDir, plan, spec, manifest, record) {
   if (audit.status === 'passed' && !meetsAllThresholds) {
     record(
       'classification_audit_status_overclaimed',
-      'classification audit status=passed matches measured agreement & baseline thresholds',
+      'classification audit status=passed matches measured agreement, Cohen kappa, macro-F1 & baseline thresholds',
       false,
-      `classification-audit.json 宣称 status="passed"，但第 ${finalRound.round} 轮一致率 ${(finalAgreement * 100).toFixed(1)}% < 门槛 ${(threshold * 100).toFixed(1)}% 、行级标签自洽失败或基线盲对齐未通过；必须改为 exploratory 并将相关判断锁定为 exploratory`,
+      `classification-audit.json 宣称 status="passed"，但第 ${finalRound.round} 轮复算未达标（agreement=${(metrics.rawAgreement * 100).toFixed(1)}%, kappa=${metrics.kappa.toFixed(3)}, macro_f1=${metrics.macroF1.toFixed(3)}；原因：${failedReasons.join('；')}）；必须改为 exploratory 并将相关判断锁定为 exploratory`,
     );
   }
 
@@ -554,11 +729,16 @@ function validateClassificationGate(runDir, plan, spec, manifest, record) {
       'unpassed classification locks dependent judgments to exploratory & non-direct',
       violations.length === 0,
       violations.length
-        ? `文本分类未通过两轮复核或基线盲对齐门槛，相关判断必须锁定为 claim_status="exploratory" 且禁止 action_status="direct"：${violations.join(', ')}`
+        ? `文本分类未通过机会校正复核或基线盲对齐门槛，相关判断必须锁定为 claim_status="exploratory" 且禁止 action_status="direct"：${violations.join(', ')}`
         : '',
     );
   } else if (effectivePassed) {
-    record('classification_audit_passed', 'classification audit passed thresholds', true);
+    record(
+      'classification_audit_passed',
+      'classification audit passed chance-corrected thresholds',
+      true,
+      `round=${finalRound.round}, n=${metrics.n}, agreement=${(metrics.rawAgreement * 100).toFixed(1)}%, kappa=${metrics.kappa.toFixed(3)}, macro_f1=${metrics.macroF1.toFixed(3)}`,
+    );
   }
 }
 
@@ -1394,8 +1574,8 @@ export async function checkRun(runDirInput, options = {}) {
         record('chart_series_shapes_valid', 'chart series numeric shapes are valid and finite', false, err.message);
       }
 
-      // Gate 6b: Classification audit (language-agnostic + row_id binding + exploratory lock)
-      validateClassificationGate(runDir, plan, spec, manifest, record);
+      // Gate 6b: Classification audit (behavioral trigger + record_id/row_id binding + chance-corrected kappa/macro-F1 + exploratory lock)
+      validateClassificationGate(runDir, plan, spec, manifest, record, warnings);
 
       // Gate 6c: Cross-box Quali evidence_refs[] resolution, evidence_role & provenance anti-laundering check
       const qualiEvRes = resolveQualiEvidenceRefs(runDir, spec);
@@ -1465,45 +1645,100 @@ export async function checkRun(runDirInput, options = {}) {
           : '缺少方案确认（Plan Sign-off）范围（请在 plan.confirmation_scope、report-spec.confirmation_scope 或 methodology[] 中用一句话写明批准了什么、未批准什么）',
       );
 
-      // Gate 8b: Causal overclaim guard when plan has no causal identification design
-      if (!hasCausalIdentificationDesign(plan)) {
-        const causalHits = [];
+      // Gate 8b: Causal identification diagnostic verification & causal overclaim / exploratory downgrade guard
+      const collectCausalOverclaims = () => {
+        const hits = [];
         for (const f of spec.facts) {
           if (f.evidence_level === 'causal') {
-            causalHits.push(`facts.${f.fact_id}.evidence_level="causal"`);
+            hits.push(`facts.${f.fact_id}.evidence_level="causal"`);
           }
           for (const h of findCausalOverclaims(`${f.title}。${f.text}`)) {
-            causalHits.push(`facts.${f.fact_id}: "${h}"`);
+            hits.push(`facts.${f.fact_id}: "${h}"`);
           }
         }
         for (const j of spec.judgments) {
           for (const h of findCausalOverclaims(`${j.title}。${j.interpretation}。${j.decision_change}`)) {
-            causalHits.push(`judgments.${j.judgment_id}: "${h}"`);
+            hits.push(`judgments.${j.judgment_id}: "${h}"`);
           }
         }
         for (const h of findCausalOverclaims(`${spec.hero.headline ?? ''}。${spec.hero.answer}`)) {
-          causalHits.push(`hero: "${h}"`);
+          hits.push(`hero: "${h}"`);
         }
         for (const c of spec.hero.conclusions ?? []) {
           for (const h of findCausalOverclaims(c.title ?? '')) {
-            causalHits.push(`conclusion(${c.judgment_id}): "${h}"`);
+            hits.push(`conclusion(${c.judgment_id}): "${h}"`);
           }
         }
         for (const s of spec.sections ?? []) {
           for (const h of findCausalOverclaims(s.title ?? '')) {
-            causalHits.push(`section(${s.id}): "${h}"`);
+            hits.push(`section(${s.id}): "${h}"`);
+          }
+        }
+        return hits;
+      };
+
+      const declaredCausal = hasDeclaredCausalDesign(plan);
+      let causalVerified = false;
+      let diagCheck = null;
+      if (declaredCausal) {
+        diagCheck = evaluateCausalDiagnostics(plan, results);
+        causalVerified = diagCheck.ok;
+      }
+
+      if (causalVerified) {
+        record(
+          'causal_diagnostics_verified',
+          'declared causal_design is backed by verified diagnostic evidence in analysis-results.json',
+          true,
+          `causal_design=${plan.causal_design} 已核验诊断凭证：${diagCheck.evidence.join(', ')}`,
+        );
+      } else {
+        const causalHits = collectCausalOverclaims();
+        if (declaredCausal) {
+          const nonExploratoryJudgments = spec.judgments.filter(
+            (j) => j.claim_status !== 'exploratory' || j.action_status === 'direct',
+          );
+          const honestlyDowngraded = spec.judgments.length > 0
+            && causalHits.length === 0
+            && nonExploratoryJudgments.length === 0;
+
+          if (honestlyDowngraded) {
+            warnings.push(
+              `plan.causal_design="${plan.causal_design}" 因果诊断未达标或缺失（${diagCheck.reason}）；全篇已退回观察性关联表述且全部判断已锁定为探索性降级（claim_status="exploratory"），按探索性复盘放行`,
+            );
+            record(
+              'causal_exploratory_downgrade',
+              'unverified causal_design honestly downgraded to observational wording and claim_status=exploratory',
+              true,
+              `causal_design=${plan.causal_design} 诊断未达标，已锁定全部判断为 exploratory 且零因果越界词`,
+            );
+          } else {
+            record(
+              'causal_diagnostics_missing',
+              'declared causal_design is backed by verified diagnostic evidence in analysis-results.json',
+              false,
+              diagCheck.reason,
+            );
+            if (nonExploratoryJudgments.length > 0) {
+              record(
+                'causal_exploratory_lock',
+                'unverified causal_design locks judgments to claim_status=exploratory and non-direct action_status',
+                false,
+                `plan.causal_design="${plan.causal_design}" 的因果诊断未通过或缺失，必须退回观察性关联表述并将全部判断锁定为 claim_status="exploratory"（且禁止 action_status="direct"）：${nonExploratoryJudgments.map((j) => `${j.judgment_id}(claim_status=${j.claim_status}, action_status=${j.action_status})`).join(', ')}`,
+              );
+            }
           }
         }
         record(
           'causal_overclaim',
-          'observational analysis avoids unqualified causal overclaims',
+          'observational or unverified-causal analysis avoids unqualified causal overclaims',
           causalHits.length === 0,
           causalHits.length
-            ? `当前方案未声明实验/准实验因果识别设计（causal_design），禁止断言因果结论：${causalHits.join('；')}`
+            ? (declaredCausal
+              ? `当前方案虽声明 causal_design="${plan.causal_design}" 但缺少已通过的因果诊断凭证，仍禁止断言因果结论：${causalHits.join('；')}`
+              : `当前方案未声明实验/准实验因果识别设计（causal_design），禁止断言因果结论：${causalHits.join('；')}`)
             : '',
         );
-      } else {
-        record('causal_design_declared', 'causal identification design declared in plan', true);
       }
 
       if (stage === 'preflight') {

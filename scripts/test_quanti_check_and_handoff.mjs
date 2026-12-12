@@ -687,7 +687,7 @@ test('Slice 2B: Gates 3, 4, 5 block series metric overrides, contract-vs-result 
   }
 });
 
-test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification bypass, fabricated row_id, and unpassed audit without exploratory lock', async () => {
+test('Slice 2C: Gate 6 blocks failed facts in judgments, uses behavior-only classification triggers, enforces record_id/row_id & chance-corrected metrics, and locks exploratory judgments', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-s2c-'));
   try {
     // 6a. Failed fact entering a judgment -> HARD FAIL
@@ -699,16 +699,41 @@ test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification 
     assert.equal(r6a.status, 1);
     assert.ok(JSON.parse(r6a.stdout).errors.some((e) => e.code === 'failed_fact_in_judgment'));
 
-    // 6b. Chinese method name ("小红书内容分类") with classification_enabled=false STILL triggers classification audit!
-    const zhClassDir = path.join(tmp, 'zh-class');
-    setupQuickRun(zhClassDir, {
-      planOverrides: { primary_method: '小红书内容文本分类', classification_enabled: false },
+    // 6b-1. Numeric clustering/RFM ("数值分层 / RFM") with classification_enabled=false & no audit file MUST NOT trigger text classification audit!
+    const rfmDir = path.join(tmp, 'rfm-numeric-seg');
+    setupQuickRun(rfmDir, {
+      planOverrides: {
+        primary_method: '数值分层 / RFM',
+        secondary_methods: ['客户聚类分层'],
+        classification_enabled: false,
+      },
     });
-    const r6b = await runQuanti(['check', zhClassDir, '--stage', 'preflight', '--json']);
-    assert.equal(r6b.status, 1);
-    assert.ok(JSON.parse(r6b.stdout).errors.some((e) => e.code === 'classification_audit_missing'));
+    const r6b1 = await runQuanti(['check', rfmDir, '--stage', 'preflight', '--json']);
+    assert.equal(r6b1.status, 0, `numeric RFM/分层 should NOT trigger text classification audit:\n${r6b1.stdout}\n${r6b1.stderr}`);
 
-    // 6c. Real normalized dataset + classification_enabled=true -> verify row_id binding, 2 rounds, baseline alignment, exploratory lock
+    // 6b-2. Explicit classification_enabled=true without classification-audit.json -> HARD FAIL
+    const enabledNoAuditDir = path.join(tmp, 'cls-enabled-no-audit');
+    setupQuickRun(enabledNoAuditDir, {
+      planOverrides: { primary_method: 'descriptive-comparative', classification_enabled: true },
+    });
+    const r6b2 = await runQuanti(['check', enabledNoAuditDir, '--stage', 'preflight', '--json']);
+    assert.equal(r6b2.status, 1);
+    assert.ok(JSON.parse(r6b2.stdout).errors.some((e) => e.code === 'classification_audit_missing'));
+
+    // 6b-3. Presence of classification-audit.json ALWAYS triggers full validation even when classification_enabled=false
+    const filePresentDir = path.join(tmp, 'cls-file-present');
+    setupQuickRun(filePresentDir, {
+      planOverrides: { primary_method: 'descriptive-comparative', classification_enabled: false },
+    });
+    fs.writeFileSync(
+      path.join(filePresentDir, 'classification-audit.json'),
+      JSON.stringify({ schema_version: '2.0', sample_plan: 'bad', review_rounds: [], revision_delta: {}, disagreements: [], status: 'passed' }, null, 2),
+    );
+    const r6b3 = await runQuanti(['check', filePresentDir, '--stage', 'preflight', '--json']);
+    assert.equal(r6b3.status, 1, 'classification-audit.json present must ALWAYS trigger full validation even when classification_enabled=false');
+    assert.ok(JSON.parse(r6b3.stdout).errors.some((e) => e.code === 'classification_audit_schema'));
+
+    // 6c. Real normalized dataset + classification_enabled=true -> verify row_id/record_id binding, 2 rounds, baseline alignment, exploratory lock
     const csvPath = path.join(tmp, 'posts.csv');
     fs.writeFileSync(csvPath, 'note_id,brand,likes,title\nn1,A,95,跑鞋测评\nn2,B,18,开箱分享\nn3,A,120,场景种草\nn4,B,40,日常穿搭\n', 'utf8');
     const clsDir = path.join(tmp, 'cls-run');
@@ -767,23 +792,30 @@ test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification 
     assert.equal(rFakeRow.status, 1);
     assert.ok(JSON.parse(rFakeRow.stdout).errors.some((e) => e.code === 'classification_unknown_row_id'));
 
-    // Real row_ids, but Round 2 fails agreement threshold (50% < 85%) while status claims 'passed' -> HARD FAIL
+    // Real row_ids (all 4 rows of 4-row synthetic dataset), but Round 2 fails agreement threshold (50% < 85%) while status claims 'passed' -> HARD FAIL
     const failThresholdAudit = {
       schema_version: '2.0',
-      sample_plan: '两轮分层复核',
+      sample_plan: '两轮全量分层复核（4 行微样本）',
       agreement_threshold: 0.85,
+      kappa_threshold: 0.7,
+      macro_f1_threshold: 0.75,
+      threshold_rationale: '项目确认：用于正式对比时需达到 85% 一致率、κ ≥ 0.70 且 macro-F1 ≥ 0.75',
       review_rounds: [
         {
           round: 1,
           sampled_rows: [
             { row_id: realIds[0], initial_label: '测评', reviewed_label: '种草', agreed: false, note: '首轮误判' },
             { row_id: realIds[1], initial_label: '开箱', reviewed_label: '开箱', agreed: true, note: '一致' },
+            { row_id: realIds[2], initial_label: '种草', reviewed_label: '种草', agreed: true, note: '一致' },
+            { row_id: realIds[3], initial_label: '穿搭', reviewed_label: '穿搭', agreed: true, note: '一致' },
           ],
         },
         {
           round: 2,
           sampled_rows: [
-            { row_id: realIds[2], initial_label: '测评', reviewed_label: '种草', agreed: false, note: '二轮仍有分歧' },
+            { row_id: realIds[0], initial_label: '测评', reviewed_label: '种草', agreed: false, note: '二轮仍有分歧' },
+            { row_id: realIds[1], initial_label: '开箱', reviewed_label: '穿搭', agreed: false, note: '二轮分歧' },
+            { row_id: realIds[2], initial_label: '种草', reviewed_label: '种草', agreed: true, note: '一致' },
             { row_id: realIds[3], initial_label: '穿搭', reviewed_label: '穿搭', agreed: true, note: '一致' },
           ],
         },
@@ -804,7 +836,7 @@ test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification 
     assert.equal(rNotLocked.status, 1);
     assert.ok(JSON.parse(rNotLocked.stdout).errors.some((e) => e.code === 'classification_exploratory_lock'));
 
-    // Lock all judgments to exploratory (and non-direct) -> PASSES!
+    // Lock all judgments to exploratory (and non-direct) -> PASSES (proves tiny 4-row dataset sampling all 4 rows works cleanly)!
     const expSpec = makeReportSpec({ tier: 'deep' });
     for (const j of expSpec.judgments) {
       j.claim_status = 'exploratory';
@@ -822,14 +854,23 @@ test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification 
     assert.equal(rBadAgreed.status, 1);
     assert.ok(JSON.parse(rBadAgreed.stdout).errors.some((e) => e.code === 'classification_row_consistency'));
 
-    // Round 2 passes (100%), BUT baseline blind alignment fails (0.65 < 0.80) while claiming passed -> HARD FAIL
+    // Round 2 passes (100% multi-class, all 4 rows), BUT baseline blind alignment fails (0.65 < 0.80) while claiming passed -> HARD FAIL
+    const allFourPassRows = [
+      { row_id: realIds[0], initial_label: '测评', reviewed_label: '测评', agreed: true, note: '一致' },
+      { row_id: realIds[1], initial_label: '开箱', reviewed_label: '开箱', agreed: true, note: '一致' },
+      { row_id: realIds[2], initial_label: '种草', reviewed_label: '种草', agreed: true, note: '一致' },
+      { row_id: realIds[3], initial_label: '穿搭', reviewed_label: '穿搭', agreed: true, note: '一致' },
+    ];
     const failBaselineAudit = {
       schema_version: '2.0',
-      sample_plan: '两轮分层复核 + baseline 盲对齐',
+      sample_plan: '两轮全量分层复核 + baseline 盲对齐',
       agreement_threshold: 0.85,
+      kappa_threshold: 0.75,
+      macro_f1_threshold: 0.8,
+      threshold_rationale: '项目确认：需要两轮一致率、机会校正门槛与基线盲对齐双重达标',
       review_rounds: [
-        { round: 1, sampled_rows: [{ row_id: realIds[0], initial_label: '测评', reviewed_label: '测评', agreed: true, note: '一致' }] },
-        { round: 2, sampled_rows: [{ row_id: realIds[1], initial_label: '开箱', reviewed_label: '开箱', agreed: true, note: '一致' }] },
+        { round: 1, sampled_rows: allFourPassRows },
+        { round: 2, sampled_rows: allFourPassRows },
       ],
       revision_delta: { changed_rows: 0, total_rows: 4, share_changed: 0, class_shift_summary: '无变更' },
       disagreements: [],
@@ -849,13 +890,22 @@ test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification 
 
     // Canonical record_id in classification-audit.json sampled_rows is accepted alongside legacy row_id, and fabricated record_id is blocked
     const realRecordIds = normRows.map((r) => r.record_id);
+    const allFourRecordIdRows = [
+      { record_id: realRecordIds[0], initial_label: '测评', reviewed_label: '测评', agreed: true, note: '一致' },
+      { record_id: realRecordIds[1], initial_label: '开箱', reviewed_label: '开箱', agreed: true, note: '一致' },
+      { record_id: realRecordIds[2], initial_label: '种草', reviewed_label: '种草', agreed: true, note: '一致' },
+      { record_id: realRecordIds[3], initial_label: '穿搭', reviewed_label: '穿搭', agreed: true, note: '一致' },
+    ];
     const recIdPassAudit = {
       schema_version: '2.0',
       sample_plan: '使用规范主键 record_id 执行两轮分层抽样复核',
       agreement_threshold: 0.85,
+      kappa_threshold: 0.75,
+      macro_f1_threshold: 0.8,
+      threshold_rationale: '项目确认：使用规范主键 record_id 达到 κ≥0.75 且 macro-F1≥0.80',
       review_rounds: [
-        { round: 1, sampled_rows: [{ record_id: realRecordIds[0], initial_label: '测评', reviewed_label: '测评', agreed: true, note: '一致' }] },
-        { round: 2, sampled_rows: [{ record_id: realRecordIds[1], initial_label: '开箱', reviewed_label: '开箱', agreed: true, note: '一致' }] },
+        { round: 1, sampled_rows: allFourRecordIdRows.map((r) => ({ ...r })) },
+        { round: 2, sampled_rows: allFourRecordIdRows.map((r) => ({ ...r })) },
       ],
       revision_delta: { changed_rows: 0, total_rows: 4, share_changed: 0, class_shift_summary: '无变更' },
       disagreements: [],
@@ -870,12 +920,310 @@ test('Slice 2C: Gate 6 blocks failed facts in judgments, Chinese classification 
     const rRecIdFake = await runQuanti(['check', clsDir, '--stage', 'preflight', '--json']);
     assert.equal(rRecIdFake.status, 1);
     assert.ok(JSON.parse(rRecIdFake.stdout).errors.some((e) => e.code === 'classification_unknown_row_id'));
+
+    // 6d. Chance-corrected classification audit on realistic 20-row dataset & 200-row quick table:
+    //     unique record_id/row_id per round, min sample size, Cohen's kappa, macro-F1, single_class_trivial, explicit threshold + rationale
+    const csv20Path = path.join(tmp, 'posts20.csv');
+    const csv20Lines = ['note_id,brand,likes,title'];
+    for (let i = 1; i <= 20; i += 1) {
+      csv20Lines.push(`n${i},${i % 2 === 0 ? 'A' : 'B'},${50 + i * 10},笔记标题${i}`);
+    }
+    fs.writeFileSync(csv20Path, `${csv20Lines.join('\n')}\n`, 'utf8');
+
+    const cls20Dir = path.join(tmp, 'cls20-run');
+    fs.mkdirSync(cls20Dir, { recursive: true });
+    assert.equal((await runQuanti(['inspect', csv20Path, '--output', path.join(cls20Dir, 'data-profile.json')])).status, 0);
+    const prof20 = JSON.parse(fs.readFileSync(path.join(cls20Dir, 'data-profile.json'), 'utf8'));
+    assert.equal(
+      (await runQuanti([
+        'normalize', csv20Path,
+        '--output', path.join(cls20Dir, 'normalized-dataset.jsonl'),
+        '--manifest', path.join(cls20Dir, 'dataset-manifest.json'),
+        '--source-index', path.join(cls20Dir, 'source-index.json'),
+        '--source-snapshot', prof20.snapshot.sha256,
+        '--provenance', 'source',
+      ])).status,
+      0,
+    );
+    const ids20 = fs.readFileSync(path.join(cls20Dir, 'normalized-dataset.jsonl'), 'utf8')
+      .trim().split('\n').map((l) => JSON.parse(l).record_id);
+    fs.writeFileSync(path.join(cls20Dir, 'plan.json'), JSON.stringify(makePlan({ tier: 'deep', classification_enabled: true }), null, 2));
+    await runComputeFixture(cls20Dir);
+    const directSpec = makeReportSpec({ tier: 'deep' });
+    directSpec.judgments[0].claim_status = 'verified';
+    directSpec.judgments[0].action_status = 'direct';
+    directSpec.judgments[0].action = '按文本打标结果直接调整预算分配。';
+    fs.writeFileSync(path.join(cls20Dir, 'report-spec.json'), JSON.stringify(directSpec, null, 2));
+
+    const makeRow = (id, initLbl, revLbl) => ({
+      record_id: id,
+      initial_label: initLbl,
+      reviewed_label: revLbl,
+      agreed: initLbl === revLbl,
+      note: initLbl === revLbl ? '复核一致' : '边界分歧',
+    });
+
+    const round1Valid10 = [
+      makeRow(ids20[0], '测评', '测评'),
+      makeRow(ids20[1], '测评', '测评'),
+      makeRow(ids20[2], '测评', '种草'),
+      makeRow(ids20[3], '测评', '测评'),
+      makeRow(ids20[4], '种草', '种草'),
+      makeRow(ids20[5], '种草', '种草'),
+      makeRow(ids20[6], '种草', '种草'),
+      makeRow(ids20[7], '开箱', '开箱'),
+      makeRow(ids20[8], '开箱', '开箱'),
+      makeRow(ids20[9], '开箱', '开箱'),
+    ];
+
+    // 6d-1. Duplicate record_id inflating sample count -> HARD FAIL classification_duplicate_row_id
+    const dupRowAudit = {
+      schema_version: '2.0',
+      sample_plan: '每轮抽检 10 条',
+      agreement_threshold: 0.85,
+      kappa_threshold: 0.75,
+      macro_f1_threshold: 0.8,
+      threshold_rationale: '项目确认门槛：一致率≥85%，κ≥0.75，macro-F1≥0.80',
+      review_rounds: [
+        { round: 1, sampled_rows: round1Valid10 },
+        {
+          round: 2,
+          sampled_rows: [
+            ...round1Valid10.slice(0, 9),
+            makeRow(ids20[0], '测评', '测评'), // duplicate ids20[0]!
+          ],
+        },
+      ],
+      revision_delta: { changed_rows: 1, total_rows: 20, share_changed: 0.05, class_shift_summary: '首轮修正1条' },
+      disagreements: [],
+      status: 'passed',
+    };
+    fs.writeFileSync(path.join(cls20Dir, 'classification-audit.json'), JSON.stringify(dupRowAudit, null, 2));
+    const rDup = await runQuanti(['check', cls20Dir, '--stage', 'preflight', '--json']);
+    assert.equal(rDup.status, 1);
+    assert.ok(JSON.parse(rDup.stdout).errors.some((e) => e.code === 'classification_duplicate_row_id'));
+
+    // 6d-2. Insufficient sample size per round on 20-row manifest (only 2 rows < min(20, 10)=10) -> HARD FAIL classification_min_samples
+    const tinySampleAudit = {
+      ...dupRowAudit,
+      review_rounds: [
+        { round: 1, sampled_rows: [makeRow(ids20[0], '测评', '测评'), makeRow(ids20[1], '种草', '种草')] },
+        { round: 2, sampled_rows: [makeRow(ids20[2], '测评', '测评'), makeRow(ids20[3], '种草', '种草')] },
+      ],
+    };
+    fs.writeFileSync(path.join(cls20Dir, 'classification-audit.json'), JSON.stringify(tinySampleAudit, null, 2));
+    const rTiny = await runQuanti(['check', cls20Dir, '--stage', 'preflight', '--json']);
+    assert.equal(rTiny.status, 1);
+    assert.ok(JSON.parse(rTiny.stdout).errors.some((e) => e.code === 'classification_min_samples'));
+
+    // 6d-2b. Quick run without manifest on 200-row table sampling only 2 rows -> HARD FAIL classification_min_samples
+    const quick200Dir = path.join(tmp, 'quick-200-tiny');
+    setupQuickRun(quick200Dir, { planOverrides: { classification_enabled: true } });
+    fs.writeFileSync(
+      path.join(quick200Dir, 'classification-audit.json'),
+      JSON.stringify({
+        schema_version: '2.0',
+        sample_plan: '抽检 2 条',
+        agreement_threshold: 0.85,
+        threshold_rationale: '项目确认门槛',
+        review_rounds: [
+          { round: 1, sampled_rows: [makeRow('r1', '测评', '测评'), makeRow('r2', '种草', '种草')] },
+          { round: 2, sampled_rows: [makeRow('r3', '测评', '测评'), makeRow('r4', '种草', '种草')] },
+        ],
+        revision_delta: { changed_rows: 0, total_rows: 200, share_changed: 0, class_shift_summary: '无变更' },
+        disagreements: [],
+        status: 'passed',
+      }, null, 2),
+    );
+    const rQuick200 = await runQuanti(['check', quick200Dir, '--stage', 'preflight', '--json']);
+    assert.equal(rQuick200.status, 1);
+    assert.ok(JSON.parse(rQuick200.stdout).errors.some((e) => e.code === 'classification_min_samples'));
+
+    // 6d-3. Majority-class blind guess (9/10 raw agreement = 90% >= 85%, yet Cohen's kappa = 0.0, macro-F1 = 0.474) -> BLOCKS passed & locks exploratory!
+    const majorityGuessRows = ids20.slice(10, 20).map((id, idx) => (
+      idx === 9 ? makeRow(id, '种草', '测评') : makeRow(id, '种草', '种草')
+    ));
+    const majorityAudit = {
+      schema_version: '2.0',
+      sample_plan: '每轮抽检 10 条',
+      agreement_threshold: 0.85,
+      threshold_rationale: '项目确认门槛：原始一致率≥85%',
+      review_rounds: [
+        { round: 1, sampled_rows: round1Valid10 },
+        { round: 2, sampled_rows: majorityGuessRows },
+      ],
+      revision_delta: { changed_rows: 1, total_rows: 20, share_changed: 0.05, class_shift_summary: '多数类预测' },
+      disagreements: ['少数类漏判'],
+      status: 'passed',
+    };
+    fs.writeFileSync(path.join(cls20Dir, 'classification-audit.json'), JSON.stringify(majorityAudit, null, 2));
+    const rMaj = await runQuanti(['check', cls20Dir, '--stage', 'preflight', '--json']);
+    assert.equal(rMaj.status, 1);
+    const majErrors = JSON.parse(rMaj.stdout).errors;
+    assert.ok(majErrors.some((e) => e.code === 'classification_audit_status_overclaimed'), `expected overclaimed for kappa=0, got ${JSON.stringify(majErrors)}`);
+    assert.ok(majErrors.some((e) => e.code === 'classification_exploratory_lock'), `expected exploratory lock for kappa=0, got ${JSON.stringify(majErrors)}`);
+
+    // 6d-4. Perfect single-class trivial agreement (10/10 identical single class) -> BLOCKS passed with single_class_trivial & kappa=0!
+    const trivialRows = ids20.slice(10, 20).map((id) => makeRow(id, '种草', '种草'));
+    const trivialAudit = {
+      ...majorityAudit,
+      review_rounds: [
+        { round: 1, sampled_rows: round1Valid10 },
+        { round: 2, sampled_rows: trivialRows },
+      ],
+      status: 'passed',
+    };
+    fs.writeFileSync(path.join(cls20Dir, 'classification-audit.json'), JSON.stringify(trivialAudit, null, 2));
+    const rTriv = await runQuanti(['check', cls20Dir, '--stage', 'preflight', '--json']);
+    assert.equal(rTriv.status, 1);
+    const trivErrors = JSON.parse(rTriv.stdout).errors;
+    assert.ok(
+      trivErrors.some((e) => e.code === 'classification_single_class_trivial' || /single_class_trivial/.test(e.message)),
+      `expected single_class_trivial flag, got ${JSON.stringify(trivErrors)}`,
+    );
+
+    // 6d-5. Missing explicit threshold_rationale (silent 0.85 bypass) when claiming status="passed" -> HARD FAIL classification_threshold_undeclared
+    const round2Strong10 = [
+      makeRow(ids20[10], '测评', '测评'),
+      makeRow(ids20[11], '测评', '测评'),
+      makeRow(ids20[12], '测评', '测评'),
+      makeRow(ids20[13], '测评', '测评'),
+      makeRow(ids20[14], '种草', '种草'),
+      makeRow(ids20[15], '种草', '种草'),
+      makeRow(ids20[16], '种草', '种草'),
+      makeRow(ids20[17], '种草', '测评'), // 1 disagreement -> raw=0.90, kappa=0.84375, macroF1=0.9153
+      makeRow(ids20[18], '开箱', '开箱'),
+      makeRow(ids20[19], '开箱', '开箱'),
+    ];
+    const noRationaleAudit = {
+      schema_version: '2.0',
+      sample_plan: '两轮各分层抽检 10 条',
+      agreement_threshold: 0.85,
+      review_rounds: [
+        { round: 1, sampled_rows: round1Valid10 },
+        { round: 2, sampled_rows: round2Strong10 },
+      ],
+      revision_delta: { changed_rows: 1, total_rows: 20, share_changed: 0.05, class_shift_summary: '首轮修正1条' },
+      disagreements: [],
+      status: 'passed',
+    };
+    fs.writeFileSync(path.join(cls20Dir, 'classification-audit.json'), JSON.stringify(noRationaleAudit, null, 2));
+    const rNoRat = await runQuanti(['check', cls20Dir, '--stage', 'preflight', '--json']);
+    assert.equal(rNoRat.status, 1);
+    assert.ok(JSON.parse(rNoRat.stdout).errors.some((e) => e.code === 'classification_threshold_undeclared'));
+
+    // 6d-5b. Declaring ONLY agreement_threshold=0.80 (omitting kappa_threshold & macro_f1_threshold) with near-random kappa=0.0625 > 0 -> MUST BE BLOCKED!
+    const rawOnlyBypassDir = path.join(tmp, 'quick-raw-agreement-only');
+    const rawOnlySpec = makeReportSpec();
+    rawOnlySpec.judgments[0].claim_status = 'verified';
+    rawOnlySpec.judgments[0].action_status = 'direct';
+    rawOnlySpec.judgments[0].action = '按文本打标直接执行投放预算切换。';
+    setupQuickRun(rawOnlyBypassDir, {
+      planOverrides: { classification_enabled: true },
+      specOverrides: rawOnlySpec,
+    });
+    const nearRandomRows30 = [
+      ...Array.from({ length: 24 }, (_, i) => makeRow(`r2_${i + 1}`, '种草', '种草')),
+      ...Array.from({ length: 4 }, (_, i) => makeRow(`r2_${25 + i}`, '种草', '测评')),
+      makeRow('r2_29', '测评', '种草'),
+      makeRow('r2_30', '测评', '开箱'),
+    ];
+    const round1Clean10 = Array.from({ length: 10 }, (_, i) => makeRow(`r1_${i + 1}`, i < 5 ? '种草' : '测评', i < 5 ? '种草' : '测评'));
+    fs.writeFileSync(
+      path.join(rawOnlyBypassDir, 'classification-audit.json'),
+      JSON.stringify({
+        schema_version: '2.0',
+        sample_plan: '每轮抽检 30 条',
+        agreement_threshold: 0.8,
+        threshold_rationale: '只声明原始一致率 >= 0.80，刻意省略 kappa_threshold 与 macro_f1_threshold',
+        review_rounds: [
+          { round: 1, sampled_rows: round1Clean10 },
+          { round: 2, sampled_rows: nearRandomRows30 },
+        ],
+        revision_delta: { changed_rows: 1, total_rows: 30, share_changed: 0.0333, class_shift_summary: '多数类占优' },
+        disagreements: ['少数类近乎全漏'],
+        status: 'passed',
+      }, null, 2),
+    );
+    const rRawOnly = await runQuanti(['check', rawOnlyBypassDir, '--stage', 'preflight', '--json']);
+    assert.equal(rRawOnly.status, 1, 'agreement_threshold-only audit with near-random kappa=0.0625 MUST BE BLOCKED');
+    const rawOnlyErrs = JSON.parse(rRawOnly.stdout).errors;
+    assert.ok(rawOnlyErrs.some((e) => e.code === 'classification_threshold_undeclared'), `expected classification_threshold_undeclared, got ${JSON.stringify(rawOnlyErrs)}`);
+    assert.ok(rawOnlyErrs.some((e) => e.code === 'classification_audit_status_overclaimed'), `expected classification_audit_status_overclaimed, got ${JSON.stringify(rawOnlyErrs)}`);
+    assert.ok(rawOnlyErrs.some((e) => e.code === 'classification_exploratory_lock'), `expected classification_exploratory_lock, got ${JSON.stringify(rawOnlyErrs)}`);
+
+    // 6d-5c. Declaring kappa_threshold without macro_f1_threshold when claiming status="passed" -> MUST BE BLOCKED!
+    const noMacroThresholdAudit = {
+      ...noRationaleAudit,
+      kappa_threshold: 0.75,
+      threshold_rationale: '声明了 kappa 但漏掉 macro_f1_threshold',
+    };
+    fs.writeFileSync(path.join(cls20Dir, 'classification-audit.json'), JSON.stringify(noMacroThresholdAudit, null, 2));
+    const rNoMacroThr = await runQuanti(['check', cls20Dir, '--stage', 'preflight', '--json']);
+    assert.equal(rNoMacroThr.status, 1, 'omitting macro_f1_threshold when claiming passed MUST BE BLOCKED');
+    assert.ok(JSON.parse(rNoMacroThr.stdout).errors.some((e) => e.code === 'classification_threshold_undeclared'));
+
+    // 6d-6. Macro-F1 below declared macro_f1_threshold (raw=0.80 >= 0.75, kappa=0.565 >= 0.50, macro-F1=0.50 < 0.70) -> BLOCKS passed!
+    const lowMacroF1Rows = [
+      makeRow(ids20[10], 'A', 'A'),
+      makeRow(ids20[11], 'A', 'A'),
+      makeRow(ids20[12], 'A', 'A'),
+      makeRow(ids20[13], 'A', 'A'),
+      makeRow(ids20[14], 'A', 'A'),
+      makeRow(ids20[15], 'A', 'A'),
+      makeRow(ids20[16], 'A', 'A'),
+      makeRow(ids20[17], 'B', 'B'),
+      makeRow(ids20[18], 'B', 'C'),
+      makeRow(ids20[19], 'C', 'B'),
+    ];
+    const lowMacroAudit = {
+      schema_version: '2.0',
+      sample_plan: '两轮各抽检 10 条',
+      agreement_threshold: 0.75,
+      kappa_threshold: 0.5,
+      macro_f1_threshold: 0.7,
+      threshold_rationale: '项目确认：需要同时覆盖少数类召回（macro-F1 ≥ 0.70）',
+      review_rounds: [
+        { round: 1, sampled_rows: round1Valid10 },
+        { round: 2, sampled_rows: lowMacroF1Rows },
+      ],
+      revision_delta: { changed_rows: 2, total_rows: 20, share_changed: 0.1, class_shift_summary: '少数类存在混淆' },
+      disagreements: ['B/C 类别边界混淆'],
+      status: 'passed',
+    };
+    fs.writeFileSync(path.join(cls20Dir, 'classification-audit.json'), JSON.stringify(lowMacroAudit, null, 2));
+    const rLowMacro = await runQuanti(['check', cls20Dir, '--stage', 'preflight', '--json']);
+    assert.equal(rLowMacro.status, 1);
+    assert.ok(JSON.parse(rLowMacro.stdout).errors.some((e) => e.code === 'classification_audit_status_overclaimed'));
+
+    // 6d-7. Strong multi-class audit meeting agreement (0.90 >= 0.85), Cohen's kappa (0.844 >= 0.75), macro-F1 (0.915 >= 0.80), min_samples_per_round=10 & rationale -> PASSES!
+    const strongPassAudit = {
+      schema_version: '2.0',
+      sample_plan: '两轮各分层抽检 10 条（覆盖 3 类）',
+      agreement_threshold: 0.85,
+      kappa_threshold: 0.75,
+      macro_f1_threshold: 0.8,
+      min_samples_per_round: 10,
+      threshold_rationale: '项目确认：用于核心渠道结构判断，要求一致率≥85%、Cohen κ≥0.75 且宏平均 F1≥0.80',
+      review_rounds: [
+        { round: 1, sampled_rows: round1Valid10 },
+        { round: 2, sampled_rows: round2Strong10 },
+      ],
+      revision_delta: { changed_rows: 1, total_rows: 20, share_changed: 0.05, class_shift_summary: '首轮修正1条，排序未翻转' },
+      disagreements: ['种草与测评边界微调'],
+      status: 'passed',
+    };
+    fs.writeFileSync(path.join(cls20Dir, 'classification-audit.json'), JSON.stringify(strongPassAudit, null, 2));
+    const rStrongPass = await runQuanti(['check', cls20Dir, '--stage', 'preflight', '--json']);
+    assert.equal(rStrongPass.status, 0, `strong multi-class audit should pass:\n${rStrongPass.stdout}\n${rStrongPass.stderr}`);
+    const passCheck = JSON.parse(rStrongPass.stdout).checks.find((c) => c.code === 'classification_audit_passed');
+    assert.ok(passCheck && /kappa=0\.844/.test(passCheck.detail) && /macro_f1=0\.915/.test(passCheck.detail), `expected exact kappa=0.844 & macro_f1=0.915 in detail, got ${JSON.stringify(passCheck)}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test('Slice 2D: Gates 7 & 8 verify computation_trace tampering/drift, confirmation_scope presence, and causal overclaim guard', async () => {
+test('Slice 2D: Gates 7 & 8 verify computation_trace tampering/drift, confirmation_scope presence, and substantiated causal diagnostics guard', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-s2d-'));
   try {
     // Gate 7: real compute -> check passes -> tamper results -> check fails -> restore & edit script -> check fails
@@ -968,7 +1316,7 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
     assert.equal(r8a.status, 1);
     assert.ok(JSON.parse(r8a.stdout).errors.some((e) => e.code === 'confirmation_scope_missing'));
 
-    // Gate 8b: Causal overclaim without causal identification design -> HARD FAIL
+    // Gate 8b-1: Causal overclaim without causal identification design -> HARD FAIL
     const causalDir = path.join(tmp, 'causal-overclaim');
     const causalSpec = makeReportSpec();
     causalSpec.judgments[0].interpretation = '高发帖频率直接导致了互动效率提升，证明了投放规模的因果效应。';
@@ -977,13 +1325,184 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
     assert.equal(r8b.status, 1);
     assert.ok(JSON.parse(r8b.stdout).errors.some((e) => e.code === 'causal_overclaim'));
 
-    // Explicit causal_design='ab-test' allows causal wording
-    const rctDir = path.join(tmp, 'causal-rct');
-    setupQuickRun(rctDir, {
+    // Gate 8b-2: Method-name regex backdoor ("AB测试") without causal_design/diagnostics -> STILL blocked by causal_overclaim
+    const methodBackdoorDir = path.join(tmp, 'causal-method-backdoor');
+    setupQuickRun(methodBackdoorDir, {
+      planOverrides: { primary_method: 'AB测试 / 因果实验' },
+      specOverrides: causalSpec,
+    });
+    const rBackdoor = await runQuanti(['check', methodBackdoorDir, '--stage', 'preflight', '--json']);
+    assert.equal(rBackdoor.status, 1);
+    assert.ok(JSON.parse(rBackdoor.stdout).errors.some((e) => e.code === 'causal_overclaim'));
+
+    // Gate 8b-3: Self-declaring causal_design='ab-test' WITHOUT real diagnostic evidence -> HARD FAIL (causal_diagnostics_missing + causal_overclaim)!
+    const bareRctDir = path.join(tmp, 'causal-rct-bare');
+    setupQuickRun(bareRctDir, {
       planOverrides: { causal_design: 'ab-test' },
       specOverrides: causalSpec,
     });
-    assert.equal((await runQuanti(['check', rctDir, '--stage', 'preflight'])).status, 0);
+    const rBareRct = await runQuanti(['check', bareRctDir, '--stage', 'preflight', '--json']);
+    assert.equal(rBareRct.status, 1, 'self-declared causal_design without diagnostics must FAIL');
+    const bareErrs = JSON.parse(rBareRct.stdout).errors;
+    assert.ok(bareErrs.some((e) => e.code === 'causal_diagnostics_missing'), `expected causal_diagnostics_missing, got ${JSON.stringify(bareErrs)}`);
+    assert.ok(bareErrs.some((e) => e.code === 'causal_overclaim'), `expected causal_overclaim alongside missing diagnostics, got ${JSON.stringify(bareErrs)}`);
+
+    // Gate 8b-4: causal_diagnostics with verified=false OR missing result_id -> HARD FAIL (causal_diagnostics_missing + causal_overclaim)
+    const unverifiedDidDir = path.join(tmp, 'causal-did-unverified');
+    setupQuickRun(unverifiedDidDir, {
+      planOverrides: {
+        causal_design: 'did',
+        analysis_angles: ['时序对比', '双重差分'],
+        causal_diagnostics: {
+          required_checks: ['pretrend', 'balance'],
+          result_ids: ['did-pretrend-p'],
+          verified: false,
+          summary: '前趋势检验未通过',
+        },
+      },
+      extraResults: {
+        'did-pretrend-p': { contract_id: 'monthly-engagement', kind: 'scalar', value: 0.01 },
+      },
+      specOverrides: causalSpec,
+    });
+    const rUnverDid = await runQuanti(['check', unverifiedDidDir, '--stage', 'preflight', '--json']);
+    assert.equal(rUnverDid.status, 1);
+    const unverErrs = JSON.parse(rUnverDid.stdout).errors;
+    assert.ok(unverErrs.some((e) => e.code === 'causal_diagnostics_missing'));
+    assert.ok(unverErrs.some((e) => e.code === 'causal_overclaim'));
+
+    const missingIdRctDir = path.join(tmp, 'causal-rct-missing-id');
+    setupQuickRun(missingIdRctDir, {
+      planOverrides: {
+        causal_design: 'ab-test',
+        causal_diagnostics: {
+          required_checks: ['srm'],
+          result_ids: ['nonexistent-srm-check'],
+          verified: true,
+          summary: '引用了不存在的结果 ID',
+        },
+      },
+      specOverrides: causalSpec,
+    });
+    const rMissingId = await runQuanti(['check', missingIdRctDir, '--stage', 'preflight', '--json']);
+    assert.equal(rMissingId.status, 1);
+    const missErrs = JSON.parse(rMissingId.stdout).errors;
+    assert.ok(missErrs.some((e) => e.code === 'causal_diagnostics_missing'));
+    assert.ok(missErrs.some((e) => e.code === 'causal_overclaim'));
+
+    // Gate 8b-5: Explicit causal_design='ab-test' WITH verified causal_diagnostics pointing to passing diagnostic result -> PASSES!
+    const validRctDir = path.join(tmp, 'causal-rct-verified');
+    setupQuickRun(validRctDir, {
+      planOverrides: {
+        causal_design: 'ab-test',
+        analysis_angles: ['分群对比', '随机对照实验'],
+        causal_diagnostics: {
+          required_checks: ['srm', 'balance'],
+          result_ids: ['srm-p-value', 'balance-smd'],
+          verified: true,
+          summary: 'SRM 检验 p=0.42 通过，协变量平衡度 SMD=0.06 <= 0.1',
+        },
+      },
+      extraResults: {
+        'srm-p-value': { contract_id: 'monthly-engagement', kind: 'scalar', value: 0.42 },
+        'balance-smd': { contract_id: 'monthly-engagement', kind: 'scalar', value: 0.06 },
+      },
+      specOverrides: causalSpec,
+    });
+    const rValidRct = await runQuanti(['check', validRctDir, '--stage', 'preflight']);
+    assert.equal(rValidRct.status, 0, `verified causal_diagnostics should allow causal wording:\n${rValidRct.stdout}\n${rValidRct.stderr}`);
+
+    // Gate 8b-5b: Path A bypasses MUST BE BLOCKED:
+    //   (i) Generic non-diagnostic metric (total-notes) listed in result_ids with verified=true
+    const genericIdBypassDir = path.join(tmp, 'causal-generic-id-bypass');
+    setupQuickRun(genericIdBypassDir, {
+      planOverrides: {
+        causal_design: 'ab-test',
+        causal_diagnostics: {
+          required_checks: ['srm'],
+          result_ids: ['total-notes'],
+          verified: true,
+          summary: '伪装普通计数指标为因果诊断',
+        },
+      },
+      specOverrides: causalSpec,
+    });
+    const rGenericBypass = await runQuanti(['check', genericIdBypassDir, '--stage', 'preflight', '--json']);
+    assert.equal(rGenericBypass.status, 1, 'generic metric total-notes MUST NOT pass as causal diagnostic');
+    const genericErrs = JSON.parse(rGenericBypass.stdout).errors;
+    assert.ok(genericErrs.some((e) => e.code === 'causal_diagnostics_missing'), `expected causal_diagnostics_missing, got ${JSON.stringify(genericErrs)}`);
+    assert.ok(genericErrs.some((e) => e.code === 'causal_overclaim'), `expected causal_overclaim, got ${JSON.stringify(genericErrs)}`);
+
+    //   (ii) Failing SRM p-value (0.0001 < 0.05) with verified=true MUST BE BLOCKED!
+    const failingSrmBypassDir = path.join(tmp, 'causal-failing-srm-bypass');
+    setupQuickRun(failingSrmBypassDir, {
+      planOverrides: {
+        causal_design: 'ab-test',
+        causal_diagnostics: {
+          required_checks: ['srm'],
+          result_ids: ['srm-p-value'],
+          verified: true,
+          summary: '虽然 SRM p=0.0001 失衡但仍强行标 verified=true',
+        },
+      },
+      extraResults: {
+        'srm-p-value': { contract_id: 'monthly-engagement', kind: 'scalar', value: 0.0001 },
+      },
+      specOverrides: causalSpec,
+    });
+    const rFailSrm = await runQuanti(['check', failingSrmBypassDir, '--stage', 'preflight', '--json']);
+    assert.equal(rFailSrm.status, 1, 'failing srm-p-value=0.0001 MUST BE BLOCKED even when verified=true');
+    const srmErrs = JSON.parse(rFailSrm.stdout).errors;
+    assert.ok(srmErrs.some((e) => e.code === 'causal_diagnostics_missing'), `expected causal_diagnostics_missing for failing SRM, got ${JSON.stringify(srmErrs)}`);
+    assert.ok(srmErrs.some((e) => e.code === 'causal_overclaim'), `expected causal_overclaim for failing SRM, got ${JSON.stringify(srmErrs)}`);
+
+    //   (iii) Failing covariate balance SMD (0.25 > 0.1) with verified=true MUST BE BLOCKED!
+    const failingSmdBypassDir = path.join(tmp, 'causal-failing-smd-bypass');
+    setupQuickRun(failingSmdBypassDir, {
+      planOverrides: {
+        causal_design: 'quasi-experimental',
+        causal_diagnostics: {
+          required_checks: ['balance'],
+          result_ids: ['balance-smd'],
+          verified: true,
+          summary: '虽然 SMD=0.25 失衡但强行标 verified=true',
+        },
+      },
+      extraResults: {
+        'balance-smd': { contract_id: 'monthly-engagement', kind: 'scalar', value: 0.25 },
+      },
+      specOverrides: causalSpec,
+    });
+    const rFailSmd = await runQuanti(['check', failingSmdBypassDir, '--stage', 'preflight', '--json']);
+    assert.equal(rFailSmd.status, 1, 'failing balance-smd=0.25 MUST BE BLOCKED even when verified=true');
+    const smdErrs = JSON.parse(rFailSmd.stdout).errors;
+    assert.ok(smdErrs.some((e) => e.code === 'causal_diagnostics_missing'));
+    assert.ok(smdErrs.some((e) => e.code === 'causal_overclaim'));
+
+    // Gate 8b-6: causal_design='did' with recognized diagnostic result key passing in analysis-results.json -> PASSES; failing -> BLOCKS!
+    const validDidKeyDir = path.join(tmp, 'causal-did-key-pass');
+    setupQuickRun(validDidKeyDir, {
+      planOverrides: { causal_design: 'did' },
+      extraResults: {
+        'did-pretrend-check': { contract_id: 'monthly-engagement', kind: 'scalar', value: 'passed' },
+      },
+      specOverrides: causalSpec,
+    });
+    const rValidDidKey = await runQuanti(['check', validDidKeyDir, '--stage', 'preflight']);
+    assert.equal(rValidDidKey.status, 0, `recognized passing diagnostic key should pass:\n${rValidDidKey.stdout}\n${rValidDidKey.stderr}`);
+
+    const failDidKeyDir = path.join(tmp, 'causal-did-key-fail');
+    setupQuickRun(failDidKeyDir, {
+      planOverrides: { causal_design: 'did' },
+      extraResults: {
+        'did-pretrend-check': { contract_id: 'monthly-engagement', kind: 'scalar', value: false },
+      },
+      specOverrides: causalSpec,
+    });
+    const rFailDidKey = await runQuanti(['check', failDidKeyDir, '--stage', 'preflight', '--json']);
+    assert.equal(rFailDidKey.status, 1);
+    assert.ok(JSON.parse(rFailDidKey.stdout).errors.some((e) => e.code === 'causal_diagnostics_missing'));
+    assert.ok(JSON.parse(rFailDidKey.stdout).errors.some((e) => e.code === 'causal_overclaim'));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -1544,6 +2063,175 @@ test('Slice 2F: renaming plan.context_id (even after cleaning old report/manifes
     const siDoc2 = JSON.parse(fs.readFileSync(siPath, 'utf8'));
     assert.deepEqual(siDoc2.sources.map((s) => s.source_id), ['src-raw', 'quanti-ctx-v2']);
     assert.equal((await invokeFactCheck(['ledger', 'validate', siPath, '--strict-files'])).status, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Slice 2G: IV first-stage relevance (p < 0.05 or F >= 10) vs SRM/balance (p >= 0.05) and honest exploratory downgrade when causal diagnostics fail', async () => {
+  const checkCore = await import('./lib/check-core.mjs');
+  assert.equal(typeof checkCore.classifyDiagnosticResult, 'function', 'check-core.mjs must export classifyDiagnosticResult');
+
+  // 1. Defect A: IV first-stage / weak-IV relevance direction vs SRM / pretrend / balance direction
+  assert.equal(checkCore.classifyDiagnosticResult('iv-first-stage-p', { kind: 'scalar', value: 0.001 }), 'pass');
+  assert.equal(checkCore.classifyDiagnosticResult('iv-first-stage-p', { kind: 'scalar', value: 0.42 }), 'fail');
+  assert.equal(checkCore.classifyDiagnosticResult('weak_iv_p_value', { kind: 'scalar', value: 0.001 }), 'pass');
+  assert.equal(checkCore.classifyDiagnosticResult('weak_iv_p_value', { kind: 'scalar', value: 0.42 }), 'fail');
+  assert.equal(checkCore.classifyDiagnosticResult('iv-first-stage-f', { kind: 'scalar', value: 18.4 }), 'pass');
+  assert.equal(checkCore.classifyDiagnosticResult('iv-first-stage-f', { kind: 'scalar', value: 4.2 }), 'fail');
+  assert.equal(checkCore.classifyDiagnosticResult('weak_iv_f_stat', { kind: 'scalar', value: 18.4 }), 'pass');
+  assert.equal(checkCore.classifyDiagnosticResult('weak_iv_f_stat', { kind: 'scalar', value: 4.2 }), 'fail');
+  assert.equal(checkCore.classifyDiagnosticResult('srm-p-value', { kind: 'scalar', value: 0.001 }), 'fail');
+  assert.equal(checkCore.classifyDiagnosticResult('srm-p-value', { kind: 'scalar', value: 0.50 }), 'pass');
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-s2g-'));
+  try {
+    const causalSpec = makeReportSpec();
+    causalSpec.judgments[0].interpretation = '高发帖频率直接导致了互动效率提升，证明了投放规模的因果效应。';
+
+    // End-to-end IV check: strong IV (p=0.001, F=18.4) PASSES; weak IV (p=0.42 or F=4.2) FAILS
+    const ivPassDir = path.join(tmp, 'iv-pass');
+    setupQuickRun(ivPassDir, {
+      planOverrides: {
+        causal_design: 'iv',
+        causal_diagnostics: {
+          required_checks: ['first_stage'],
+          result_ids: ['iv-first-stage-p', 'iv-first-stage-f'],
+          verified: true,
+          summary: '一阶段相关性 F=18.4 >= 10 且 p=0.001 < 0.05 拒绝弱工具变量',
+        },
+      },
+      extraResults: {
+        'iv-first-stage-p': { contract_id: 'monthly-engagement', kind: 'scalar', value: 0.001 },
+        'iv-first-stage-f': { contract_id: 'monthly-engagement', kind: 'scalar', value: 18.4 },
+      },
+      specOverrides: causalSpec,
+    });
+    const rIvPass = await runQuanti(['check', ivPassDir, '--stage', 'preflight']);
+    assert.equal(rIvPass.status, 0, `strong IV first-stage should pass:\n${rIvPass.stdout}\n${rIvPass.stderr}`);
+
+    const ivWeakPDir = path.join(tmp, 'iv-weak-p');
+    setupQuickRun(ivWeakPDir, {
+      planOverrides: {
+        causal_design: 'iv',
+        causal_diagnostics: {
+          required_checks: ['first_stage'],
+          result_ids: ['iv-first-stage-p'],
+          verified: true,
+          summary: '弱工具变量 p=0.42 >= 0.05 伪称通过',
+        },
+      },
+      extraResults: {
+        'iv-first-stage-p': { contract_id: 'monthly-engagement', kind: 'scalar', value: 0.42 },
+      },
+      specOverrides: causalSpec,
+    });
+    const rIvWeakP = await runQuanti(['check', ivWeakPDir, '--stage', 'preflight', '--json']);
+    assert.equal(rIvWeakP.status, 1, 'weak IV first-stage p=0.42 MUST fail');
+
+    const ivWeakFDir = path.join(tmp, 'iv-weak-f');
+    setupQuickRun(ivWeakFDir, {
+      planOverrides: {
+        causal_design: 'iv',
+        causal_diagnostics: {
+          required_checks: ['first_stage'],
+          result_ids: ['iv-first-stage-f'],
+          verified: true,
+          summary: '弱工具变量 F=4.2 < 10 伪称通过',
+        },
+      },
+      extraResults: {
+        'iv-first-stage-f': { contract_id: 'monthly-engagement', kind: 'scalar', value: 4.2 },
+      },
+      specOverrides: causalSpec,
+    });
+    const rIvWeakF = await runQuanti(['check', ivWeakFDir, '--stage', 'preflight', '--json']);
+    assert.equal(rIvWeakF.status, 1, 'weak IV first-stage F=4.2 < 10 MUST fail');
+
+    // 2. Defect B: Honest downgrade path when causal diagnostics fail or are missing
+    //   (i) Negative: SRM failed (p=0.001), observational wording (0 causal overclaims), BUT judgments NOT downgraded to exploratory -> MUST FAIL
+    const notExploratoryDir = path.join(tmp, 'srm-fail-not-exploratory');
+    setupQuickRun(notExploratoryDir, {
+      planOverrides: {
+        causal_design: 'ab-test',
+        causal_diagnostics: {
+          required_checks: ['srm'],
+          result_ids: ['srm-p-value'],
+          verified: false,
+          summary: 'SRM p=0.001 发生分流失衡',
+        },
+      },
+      extraResults: {
+        'srm-p-value': { contract_id: 'monthly-engagement', kind: 'scalar', value: 0.001 },
+      },
+      // Default makeReportSpec() has observational wording, but judgments[0].claim_status='verified' & judgments[1]='conditional'
+    });
+    const rNotExploratory = await runQuanti(['check', notExploratoryDir, '--stage', 'preflight', '--json']);
+    assert.equal(rNotExploratory.status, 1, 'failed causal diagnostics with non-exploratory claim_status MUST fail');
+    const notExpErrs = JSON.parse(rNotExploratory.stdout).errors;
+    assert.ok(
+      notExpErrs.some((e) => e.code === 'causal_exploratory_lock' || e.code === 'causal_diagnostics_missing'),
+      `expected causal exploratory lock error, got ${JSON.stringify(notExpErrs)}`,
+    );
+
+    //   (ii) Negative: SRM failed (p=0.001), ALL judgments downgraded to exploratory, BUT prose still makes causal overclaims -> MUST FAIL
+    const exploratoryWithOverclaimDir = path.join(tmp, 'srm-fail-exploratory-overclaim');
+    const expOverclaimSpec = makeReportSpec();
+    for (const j of expOverclaimSpec.judgments) {
+      j.claim_status = 'exploratory';
+      if (j.action_status === 'direct') j.action_status = 'test-first';
+    }
+    expOverclaimSpec.judgments[0].interpretation = '实验组投放直接导致了转化率飙升，证明了因果效应。';
+    setupQuickRun(exploratoryWithOverclaimDir, {
+      planOverrides: {
+        causal_design: 'ab-test',
+        causal_diagnostics: {
+          required_checks: ['srm'],
+          result_ids: ['srm-p-value'],
+          verified: false,
+          summary: 'SRM p=0.001 发生分流失衡',
+        },
+      },
+      extraResults: {
+        'srm-p-value': { contract_id: 'monthly-engagement', kind: 'scalar', value: 0.001 },
+      },
+      specOverrides: expOverclaimSpec,
+    });
+    const rExpOverclaim = await runQuanti(['check', exploratoryWithOverclaimDir, '--stage', 'preflight', '--json']);
+    assert.equal(rExpOverclaim.status, 1, 'exploratory judgments that still assert causal overclaim verbs MUST fail');
+    assert.ok(JSON.parse(rExpOverclaim.stdout).errors.some((e) => e.code === 'causal_overclaim'));
+
+    //   (iii) Positive: SRM failed (p=0.001), analyst honestly uses observational associative wording (0 causal overclaims)
+    //         AND locks ALL judgments to claim_status='exploratory' -> MUST PASS with exploratory warning!
+    const honestDowngradeDir = path.join(tmp, 'srm-fail-honest-exploratory');
+    const honestExpSpec = makeReportSpec();
+    for (const j of honestExpSpec.judgments) {
+      j.claim_status = 'exploratory';
+      if (j.action_status === 'direct') j.action_status = 'test-first';
+    }
+    setupQuickRun(honestDowngradeDir, {
+      planOverrides: {
+        causal_design: 'ab-test',
+        causal_diagnostics: {
+          required_checks: ['srm'],
+          result_ids: ['srm-p-value'],
+          verified: false,
+          summary: 'SRM p=0.001 发生分流失衡，全篇退回观察性探索复盘',
+        },
+      },
+      extraResults: {
+        'srm-p-value': { contract_id: 'monthly-engagement', kind: 'scalar', value: 0.001 },
+      },
+      specOverrides: honestExpSpec,
+    });
+    const rHonest = await runQuanti(['check', honestDowngradeDir, '--stage', 'preflight', '--json']);
+    assert.equal(rHonest.status, 0, `honestly downgraded exploratory run should pass without deadlock:\n${rHonest.stdout}\n${rHonest.stderr}`);
+    const honestPayload = JSON.parse(rHonest.stdout);
+    assert.equal(honestPayload.valid, true);
+    assert.ok(
+      honestPayload.warnings.some((w) => /exploratory|探索性降级/.test(w)),
+      `expected exploratory downgrade warning in check output, got ${JSON.stringify(honestPayload.warnings)}`,
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

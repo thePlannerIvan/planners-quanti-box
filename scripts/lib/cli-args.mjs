@@ -1,16 +1,19 @@
 /**
+ * AUTO-GENERATED FROM SHARED PRIMITIVE — DO NOT EDIT DIRECTLY.
+ * Canonical source in skills library: _shared/primitives/cli-args.mjs (sync via _maintenance/sync-shared-primitives.mjs)
  * ADR-0019 Sibling Sync Pair [cli-args]:
  *   - 00-system/planners-fact-check/scripts/lib/cli-args.mjs
  *   - 01-data-analysis/planners-quali-box/scripts/lib/cli-args.mjs
  *   - 01-data-analysis/planners-quanti-box/scripts/lib/cli-args.mjs
  * Cross-repo parity test: _maintenance/test_shared_primitives_parity.mjs
- *
- * 统一严格 CLI 参数解析器（与 planners-fact-check 保持一致的参数纪律）。
+ */
+/**
+ * 统一严格 CLI 参数解析器（零外部依赖）。
  *
  * 纪律：
  * - 显式声明 booleans / values / multiValues 表：布尔选项永不吞掉紧跟其后的位置参数；
  * - 未知选项、布尔选项带 =value、值选项缺值均立即抛出 CliExit(2)；
- * - 支持 --flag=value、-- 分隔符、以及全路径 --help / -h（退出码 0）。
+ * - 支持 --flag=value（含以 -- 开头的值）、-- 分隔符、全路径 --help / -h，并显式拒收已退役的 --scope。
  */
 
 export class CliExit extends Error {
@@ -90,7 +93,7 @@ export function parseStrictArgs(argv, { booleans = [], values = [], multiValues 
     }
 
     if (rawKey === '--scope' || rawKey === '--coverage-scope') {
-      cliFail(`选项 ${rawKey} 已升级分离；请明确使用 --read-scope（已读范围）与 --gap-scope（未读缺口）`);
+      cliFail(`选项 ${rawKey} 已退役；请明确区分 --read-scope（已读范围）与 --gap-scope（未读缺口）`);
     }
     cliFail(`未知参数：${rawKey}（使用 --help 查看支持的选项）`);
   }
@@ -110,13 +113,16 @@ export function listFlag(flags, key) {
   return Array.isArray(v) ? v.map(String) : [String(v)];
 }
 
-export function intFlag(flags, key, fallback = undefined) {
+export function intFlag(flags, key, defaultVal = undefined, { min = undefined, max = undefined } = {}) {
   const raw = strFlag(flags, key);
-  if (raw === undefined) return fallback;
+  if (raw === undefined) return defaultVal;
   if (!/^-?\d+$/.test(raw.trim())) {
-    cliFail(`选项 ${key} 必须是整数，收到：${raw}`);
+    cliFail(`选项 ${key} 需要整数，收到 ${JSON.stringify(raw)}`);
   }
-  return Number.parseInt(raw.trim(), 10);
+  const num = Number.parseInt(raw.trim(), 10);
+  if (min !== undefined && num < min) cliFail(`选项 ${key} 必须 >= ${min}（收到 ${num}）`);
+  if (max !== undefined && num > max) cliFail(`选项 ${key} 必须 <= ${max}（收到 ${num}）`);
+  return num;
 }
 
 export function parseJsonFlag(flags, key) {
@@ -127,4 +133,8 @@ export function parseJsonFlag(flags, key) {
   } catch (e) {
     cliFail(`${key} 不是合法 JSON：${e.message}`);
   }
+}
+
+export function isBlank(value) {
+  return value === undefined || value === null || String(value).trim() === '';
 }

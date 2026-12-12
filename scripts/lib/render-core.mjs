@@ -18,8 +18,10 @@ import {
   formatNumber,
   hydrateChart,
   renderChartSvg,
+  wrapChartSubtitleLines,
+  wrapChartTitleLines,
 } from './charts.mjs';
-import { CANONICAL_WATERMARK, assembleReport } from './report-assembly.mjs';
+import { CANONICAL_WATERMARK, assembleReport, writeVerifiedReportPair } from './report-assembly.mjs';
 import { checkJudgmentTitleConsistency } from './judgment-consistency.mjs';
 import {
   formatQualiIdentityStatus,
@@ -500,6 +502,17 @@ export function renderHtmlContent(spec, metrics, results, plan = null, options =
     return `${caption ? `<p class="table-caption">${htmlText(caption)}</p>` : ''}<div class="table-scroll"><table>${thead}${tbody}</table></div>${note ? `<p class="chart-note">${htmlText(note)}</p>` : ''}`;
   }
 
+  function renderBalancedHeadingHtml(rawValue, wrapFn) {
+    const rawStr = String(rawValue ?? '');
+    if (/\{\{\s*[a-z][a-z0-9_-]*\s*\}\}/.test(rawStr)) {
+      return htmlText(rawValue);
+    }
+    const plain = plainText(rawValue);
+    const lines = wrapFn(plain);
+    if (lines.length <= 1) return htmlText(rawValue);
+    return lines.map((ln) => `<span class="cjk-line">${esc(ln)}</span>`).join('');
+  }
+
   function renderChart(rawChart, index) {
     const chart = hydrateChart(rawChart, results);
     const svg = renderChartSvg(chart, { resolveDatum, plainText, chartIndex: index });
@@ -510,8 +523,10 @@ export function renderHtmlContent(spec, metrics, results, plan = null, options =
     const guideHtml = guideLine
       ? `<p class="chart-reading-guide" aria-label="读图要点"><b>读图要点：</b>${htmlText(guideLine)}</p>`
       : '';
+    const titleHtml = renderBalancedHeadingHtml(chart.title, wrapChartTitleLines);
+    const subHtml = chart.subtitle ? renderBalancedHeadingHtml(chart.subtitle, wrapChartSubtitleLines) : '';
     const valueFingerprint = sha256(JSON.stringify(extractChartValues(chart.type, chart.data)));
-    return `<figure class="chart-card" data-chart-id="chart-${index}" data-chart-type="${esc(chart.type)}" data-view-id="${esc(chart.view_id)}" data-render-values-sha256="${valueFingerprint}"><figcaption><div class="chart-eyebrow"><span class="tag-bar" aria-hidden="true"></span><span>${esc(chart.kicker ?? '分析视图')}</span></div><h3>${htmlText(chart.title)}</h3>${chart.subtitle ? `<p class="chart-sub">${htmlText(chart.subtitle)}</p>` : ''}${guideHtml}</figcaption><div class="svg-box">${svg}</div><div class="chart-foot"><div class="chart-meta"><span class="chart-source">来源：${htmlText(chart.source)} · 分母：${htmlText(chart.denominator)}</span>${chart.note ? `<span class="chart-note">${htmlText(chart.note)}</span>` : ''}</div><div class="chart-tools" aria-label="图表数据与导出"><button type="button" class="chart-foot-link" data-action="toggle-table" aria-expanded="false">查看数据表</button><button type="button" class="chart-foot-link" data-action="copy-data">复制数据</button><button type="button" class="chart-foot-link" data-action="download-csv">下载 CSV</button><button type="button" class="chart-foot-link" data-action="download-svg">下载 SVG</button><span class="tool-status" aria-live="polite"></span></div></div><details class="data-table"><summary>查看数据表（${rows.length} 行）</summary>${tableHtml}</details></figure>`;
+    return `<figure class="chart-card" data-chart-id="chart-${index}" data-chart-type="${esc(chart.type)}" data-view-id="${esc(chart.view_id)}" data-render-values-sha256="${valueFingerprint}"><figcaption><div class="chart-eyebrow"><span class="tag-bar" aria-hidden="true"></span><span>${esc(chart.kicker ?? '分析视图')}</span></div><h3>${titleHtml}</h3>${chart.subtitle ? `<p class="chart-sub">${subHtml}</p>` : ''}${guideHtml}</figcaption><div class="svg-box">${svg}</div><div class="chart-foot"><div class="chart-meta"><span class="chart-source">来源：${htmlText(chart.source)} · 分母：${htmlText(chart.denominator)}</span>${chart.note ? `<span class="chart-note">${htmlText(chart.note)}</span>` : ''}</div><div class="chart-tools" aria-label="图表数据与导出"><button type="button" class="chart-foot-link" data-action="toggle-table" aria-expanded="false">查看数据表</button><button type="button" class="chart-foot-link" data-action="copy-data">复制数据</button><button type="button" class="chart-foot-link" data-action="download-csv">下载 CSV</button><button type="button" class="chart-foot-link" data-action="download-svg">下载 SVG</button><span class="tool-status" aria-live="polite"></span></div></div><details class="data-table"><summary>查看数据表（${rows.length} 行）</summary>${tableHtml}</details></figure>`;
   }
 
   const meta = Object.entries(spec.meta ?? {}).map(([k, v]) => `<span><b>${esc(k)}</b>${htmlText(v)}</span>`).join('');
@@ -740,16 +755,14 @@ export function renderReportFromFiles({
     };
   }
 
-  const absOut = path.resolve(outputPath);
-  fs.mkdirSync(path.dirname(absOut), { recursive: true });
-  fs.writeFileSync(absOut, compiled.html, 'utf8');
-
-  let absMd = null;
-  if (markdownPath) {
-    absMd = path.resolve(markdownPath);
-    fs.mkdirSync(path.dirname(absMd), { recursive: true });
-    fs.writeFileSync(absMd, compiled.markdown, 'utf8');
-  }
+  const written = writeVerifiedReportPair({
+    htmlPath: outputPath,
+    htmlContent: compiled.html,
+    mdPath: markdownPath || null,
+    mdContent: markdownPath ? compiled.markdown : null,
+  });
+  const absOut = written.html.path;
+  const absMd = written.markdown ? written.markdown.path : null;
 
   return {
     valid: true,

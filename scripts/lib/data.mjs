@@ -8,6 +8,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { parseDelimitedRaw, parseDelimitedTable as parseDelimited } from './delimited-parser.mjs';
+
+export { parseDelimitedRaw, parseDelimited };
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const READ_EXCEL_PY = path.join(HERE, 'read_excel.py');
@@ -361,91 +364,6 @@ export function parseBooleanValue(raw) {
   return BOOL_PAIRS.get(s) ?? null;
 }
 
-function buildUniqueHeaders(rawHeaders) {
-  const seen = new Map();
-  return rawHeaders.map((cell, i) => {
-    const base = String(cell ?? '').trim() || `column_${i + 1}`;
-    const count = (seen.get(base) ?? 0) + 1;
-    seen.set(base, count);
-    return count === 1 ? base : `${base}__${count}`;
-  });
-}
-
-export function parseDelimitedRaw(text, delimiter = ',') {
-  const rows = [];
-  let row = [];
-  let cell = '';
-  let quoted = false;
-  let atFieldStart = true;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (quoted) {
-      if (ch === '"' && text[i + 1] === '"') {
-        cell += '"';
-        i += 1;
-      } else if (ch === '"') {
-        quoted = false;
-      } else {
-        cell += ch;
-      }
-    } else if (ch === '"' && atFieldStart) {
-      quoted = true;
-      atFieldStart = false;
-    } else if (ch === delimiter) {
-      row.push(cell);
-      cell = '';
-      atFieldStart = true;
-    } else if (ch === '\r') {
-      if (text[i + 1] === '\n') i += 1;
-      row.push(cell);
-      rows.push(row);
-      row = [];
-      cell = '';
-      atFieldStart = true;
-    } else if (ch === '\n') {
-      row.push(cell);
-      rows.push(row);
-      row = [];
-      cell = '';
-      atFieldStart = true;
-    } else {
-      cell += ch;
-      atFieldStart = false;
-    }
-  }
-  if (quoted) {
-    throw new Error('Malformed delimited input: unclosed quoted field.');
-  }
-  if (cell.length || row.length) {
-    row.push(cell);
-    rows.push(row);
-  }
-  while (rows.length && rows.at(-1).every((v) => v === '')) rows.pop();
-  return rows;
-}
-
-export function parseDelimited(text, delimiter = ',', options = {}) {
-  const rawRows = parseDelimitedRaw(text, delimiter);
-  if (!rawRows.length) return [];
-  let headerRow = 1;
-  if (options.headerRow !== undefined && options.headerRow !== null && options.headerRow !== 'auto') {
-    const num = Number(options.headerRow);
-    if (!Number.isInteger(num) || num < 1) {
-      throw new Error(`Requested header_row ${options.headerRow} must be a 1-based integer >= 1 (top row is 1).`);
-    }
-    headerRow = num;
-  }
-  const headerIdx = headerRow - 1;
-  if (headerIdx < 0 || headerIdx >= rawRows.length) {
-    throw new Error(`Requested 1-based header_row ${headerRow} out of range for delimited file (${rawRows.length} rows).`);
-  }
-  const headers = buildUniqueHeaders(rawRows[headerIdx]);
-  return rawRows
-    .slice(headerIdx + 1)
-    .filter((values) => values.some((v) => String(v ?? '').trim() !== ''))
-    .map((values) => Object.fromEntries(headers.map((h, i) => [h, values[i] ?? ''])));
-}
-
 function normalizeJson(value) {
   if (Array.isArray(value)) return value.filter((v) => v && typeof v === 'object' && !Array.isArray(v));
   if (value && Array.isArray(value.data)) return normalizeJson(value.data);
@@ -589,7 +507,9 @@ export function summarizeNumericArray(nums, { scale = 'number' } = {}) {
   const q1 = quantile(clean, 0.25);
   const median = quantile(clean, 0.5);
   const q3 = quantile(clean, 0.75);
-  const variance = clean.reduce((acc, v) => acc + (v - mean) ** 2, 0) / clean.length;
+  const variance = clean.length > 1
+    ? clean.reduce((acc, v) => acc + (v - mean) ** 2, 0) / (clean.length - 1)
+    : 0;
   const std = Math.sqrt(variance);
   return {
     scale,

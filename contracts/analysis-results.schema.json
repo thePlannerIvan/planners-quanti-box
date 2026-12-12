@@ -38,6 +38,7 @@
         "dataset_manifest_sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
         "plan_sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
         "transformation_version": { "type": "string", "minLength": 1 },
+        "solver_engine": { "type": ["string", "object"] },
         "results_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "exit_code": { "type": "integer", "minimum": 0 },
         "enriched_dataset": {
@@ -90,7 +91,7 @@
         "allOf": [
           {
             "if": { "properties": { "kind": { "const": "scalar" } } },
-            "then": { "properties": { "value": { "type": ["number", "string", "boolean"] } } }
+            "then": { "properties": { "value": { "type": ["number", "string", "boolean", "null"] } } }
           },
           {
             "if": { "properties": { "kind": { "const": "series" } } },

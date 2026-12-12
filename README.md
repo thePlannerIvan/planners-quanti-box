@@ -33,19 +33,15 @@
   → 4. 交付：100% 全展开 Markdown + 瑞士纸白渐进折叠离线 HTML（左侧轻目录 + 22 种 1:1 696px 克制出版图表）
 ```
 
-- **开箱覆盖 9 类定量决策方法族**（不用自己提前挑统计模型，直接丢数据和业务问题即可）：
+- **薄`分析罗盘（Analytical Compass）` + 9 套确定性统计算子**（不用提前死选固定模型，按「决策问题 × 数据结构」自由组合 1–N 个分析视角并直连精确算子）：
 
-| 你想搞清楚的问题 | 对应分析方法族 | 说明与防护边界 |
+| 你想搞清楚的问题 | 可组合分析视角与确定性算子 | 统计与行为门禁边界 |
 | --- | --- | --- |
-| 各组表现、人群分布、均值与长尾差异 | 描述与比较 | 强制显式分母，不用均值掩盖极值分布 |
-| 笔记、达人、图文与互动字段拆解 | 内容表现 | 区分互动与转化，防投流/自然流量混杂 |
-| 给大量样本打业务标签、做分层聚类 | 分类与分层 | 未经两轮抽样复核时自动降级为探索性判断 |
-| 月度/周度趋势、节点波动与周期变化 | 时间序列 | 识别短序列、统计缺口与统计口径变更 |
-| 从抽样问卷或样本数据推及总体特征 | 统计推断 | 非概率样本限定为样本内描述，不做无条件总体外推 |
-| 到底哪个因素真正推动结果指标上升或下跌 | 驱动诊断 | 排查多重共线性、代理变量与事后筛选偏差 |
-| 新客留存、转化漏斗与多阶段流失定位 | 队列与漏斗 | 严守事件时间先后顺序与右删失（未观察期）边界 |
-| A/B 测试、促销活动或上线前后的真实增量 | 实验与因果 | 若识别假设（随机化/平行趋势等）不成立，立即停止因果措辞 |
-| 按当前趋势推演未来容量或资源预算区间 | 预测与情景 | 数据跨度不足或存在结构突变时仅做条件情景推演，不给单点承诺 |
+| 各组体量、偏态长尾、零膨胀与效率差异 | 分布分位与零膨胀拆解（`distribution_iqr.py`）+ 分组效应量与辛普森检出（`grouped_comparison.py`） | 显式分母与低基数保护，含负值禁算份额改报净贡献 |
+| GMV / 利润增减归因、头部依赖与尾部亏损回吐 | 量价结构增长桥 PVM/LMDI/Kitagawa（`bridge_decomposition.py`）+ 集中度与盈利鲸鱼曲线（`concentration_pareto.py`） | 闭合残差 $<10^{-6}$，先按实体聚合再测集中度与利润回吐 |
+| 新客留存、多阶段转化漏斗、时序节奏与情景推演 | 开放漏斗检测与截止日右截尾同期群（`funnel_cohort.py`）+ 窗口敏感性与滚动回测 | 阻断 $>100\%$ 伪转化率，掩码未满期队列，短跨度仅出条件情景区间 |
+| 抽样问卷加权、NPS / Top-2-Box 与多波次品牌追踪 | Kish 有效基数、DEFF、多项式方差 NPS CI 与波次 BH-FDR 检验（`survey_weighted.py`） | 低有效基数预警，便利样本不编造权重、不做总体外推 |
+| 组间显著性、候选驱动排序、混合底表量化与实验增量 | 整簇自助法/BH-FDR（`bootstrap_ci_hypothesis.py`）、QR 回归/HC3/Shapley $R^2$（`regression_diagnostics.py`）、混合多标签量化（`coded_corpus_quant.py`） | 封闭文本打标须过`机会校正一致率（Cohen's κ）`与宏平均 F1 复核；因果断言须具备已通过的`因果诊断凭证` |
 
 - **图表与正文数字绝不打架，且克制如出版物**：图表只读取计算阶段落盘的数据序列，写报告阶段不再现编数字；全套 22 种内联 SVG 采用`克制出版图表语法（Restrained Editorial Chart Craft）`（1:1 `696px` 出版栏宽、10–11.5px 实像素字阶、五阶暖建筑灰阶 + 单点克制朱红 `#AE3A28`、图脚轻灰导出文字链），配瑞士纸白`渐进折叠（Progressive Disclosure）`简报与常驻左侧轻目录，并支持与 `planners-quali-box` 以统一 `record_id` `分析底表（Analysis Dataset）`原生衔接。
 
@@ -131,17 +127,16 @@ planners-quanti-box/
 ├── agents/openai.yaml
 ├── assets/report-shell.html
 ├── contracts/           # data-profile / plan / dataset-manifest / analysis-results / report-spec / classification-audit
+├── docs/adr/            # 架构决策记录（0001–0004）
 ├── evals/               # 唯一回归入口 run.mjs、fixtures 与场景评测清单
-├── methods/             # 方法注册表与决策配方
-├── playbooks/           # 9 个分析方法族的执行手册
-├── references/          # 阶段细则（stages.md）、22 图表选型、5 套统计模板、领域包、因果/问卷门禁与五步判断合成
+├── references/          # 分析罗盘（analytical-compass.md）、阶段细则（stages.md）、9 套统计算子、3 张避坑卡、22 图表选型与判断合成
 └── scripts/             # 主 CLI (quanti.mjs) 与 lib/ (charts/inspect/normalize/compute/check/render/visual-smoke)
 ```
 
 ### 回归测试
 
 ```bash
-node evals/run.mjs       # 唯一回归总入口（涵盖全部 15 套确定性回归测试）
+node evals/run.mjs       # 唯一回归总入口（涵盖全部 17 套确定性回归测试）
 ```
 
 </details>

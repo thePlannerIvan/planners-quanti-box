@@ -442,6 +442,7 @@ export function runComputeCommand(argv) {
       results: emitted.results,
     };
 
+    const emittedSolverEngine = emitted.computation_trace?.solver_engine ?? emitted.solver_engine ?? null;
     const resultsSha256 = computeResultsSha256(doc);
     doc.computation_trace = {
       script_path: storedScriptPath,
@@ -453,6 +454,7 @@ export function runComputeCommand(argv) {
       dataset_manifest_sha256: manifestSha,
       ...(bindings.plan_sha256 ? { plan_sha256: bindings.plan_sha256 } : {}),
       transformation_version: transVersion,
+      ...(emittedSolverEngine ? { solver_engine: emittedSolverEngine } : {}),
       results_sha256: resultsSha256,
       exit_code: 0,
       ...(enrichedTrace ? { enriched_dataset: enrichedTrace } : {}),

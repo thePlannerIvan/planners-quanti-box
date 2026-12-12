@@ -224,16 +224,16 @@ class TestStatsTemplatesHardening(unittest.TestCase):
             self.assertLess(coefs["x2"]["vif"], 1.5)
             self.assertLess(doc["results"]["ols-max-vif"]["value"], 1.5)
 
-    def test_all_five_templates_run_directly_via_python3_from_unrelated_cwd(self):
+    def test_all_nine_templates_run_directly_via_python3_from_unrelated_cwd(self):
         with tempfile.TemporaryDirectory(prefix="quanti-tpl-direct-") as tmp:
-            data_path = os.path.join(tmp, "normalized-dataset.jsonl")
+            data_path = os.path.join(tmp, "analysis-dataset.jsonl")
             rows = [
-                {"group": "A", "cohort": "2026-01", "spend": 100, "impressions": 1000, "clicks": 120, "orders": 18, "ret7": 1},
-                {"group": "A", "cohort": "2026-01", "spend": 140, "impressions": 1400, "clicks": 170, "orders": 26, "ret7": 1},
-                {"group": "A", "cohort": "2026-02", "spend": 180, "impressions": 1900, "clicks": 220, "orders": 35, "ret7": 0},
-                {"group": "B", "cohort": "2026-01", "spend": 90, "impressions": 950, "clicks": 80, "orders": 9, "ret7": 0},
-                {"group": "B", "cohort": "2026-02", "spend": 120, "impressions": 1200, "clicks": 105, "orders": 14, "ret7": 1},
-                {"group": "B", "cohort": "2026-02", "spend": 150, "impressions": 1500, "clicks": 135, "orders": 19, "ret7": 1},
+                {"record_id": "r1", "entity": "E1", "period": "2025", "group": "A", "cohort": "2026-01", "spend": 100, "impressions": 1000, "clicks": 120, "orders": 18, "ret7": 1, "profit": 25, "nps": 10, "wt": 1, "primary_code": "T1", "code__T1": 1, "code__T2": 0},
+                {"record_id": "r2", "entity": "E2", "period": "2025", "group": "A", "cohort": "2026-01", "spend": 140, "impressions": 1400, "clicks": 170, "orders": 26, "ret7": 1, "profit": 35, "nps": 9, "wt": 2, "primary_code": "T1", "code__T1": 1, "code__T2": 1},
+                {"record_id": "r3", "entity": "E3", "period": "2026", "group": "A", "cohort": "2026-02", "spend": 180, "impressions": 1900, "clicks": 220, "orders": 35, "ret7": 0, "profit": 50, "nps": 8, "wt": 1, "primary_code": "T2", "code__T1": 0, "code__T2": 1},
+                {"record_id": "r4", "entity": "E1", "period": "2025", "group": "B", "cohort": "2026-01", "spend": 90, "impressions": 950, "clicks": 80, "orders": 9, "ret7": 0, "profit": -10, "nps": 5, "wt": 1, "primary_code": "T2", "code__T1": 0, "code__T2": 1},
+                {"record_id": "r5", "entity": "E2", "period": "2026", "group": "B", "cohort": "2026-02", "spend": 120, "impressions": 1200, "clicks": 105, "orders": 14, "ret7": 1, "profit": 15, "nps": 6, "wt": 2, "primary_code": "T1", "code__T1": 1, "code__T2": 0},
+                {"record_id": "r6", "entity": "E3", "period": "2026", "group": "B", "cohort": "2026-02", "spend": 150, "impressions": 1500, "clicks": 135, "orders": 19, "ret7": 1, "profit": 20, "nps": 10, "wt": 1, "primary_code": "T2", "code__T1": 1, "code__T2": 1},
             ]
             with open(data_path, "w", encoding="utf-8") as fh:
                 for r in rows:
@@ -245,6 +245,10 @@ class TestStatsTemplatesHardening(unittest.TestCase):
                 ("bootstrap_ci_hypothesis.py", ["--group", "group", "--metric", "orders", "--group-a", "A", "--group-b", "B", "--resamples", "100"]),
                 ("funnel_cohort.py", ["--stages", "impressions,clicks,orders", "--cohort", "cohort", "--retention-cols", "ret7"]),
                 ("regression_diagnostics.py", ["--y", "orders", "--x", "spend,clicks"]),
+                ("bridge_decomposition.py", ["--mode", "pvm", "--period-col", "period", "--base-period", "2025", "--current-period", "2026", "--segment-col", "group", "--volume-col", "orders", "--revenue-col", "spend"]),
+                ("concentration_pareto.py", ["--entity-col", "entity", "--metric", "spend", "--profit-col", "profit"]),
+                ("survey_weighted.py", ["--col", "nps", "--mode", "nps", "--weight-col", "wt", "--group-col", "group"]),
+                ("coded_corpus_quant.py", ["--group-col", "group", "--metric-col", "orders"]),
             ]
             for name, extra in cases:
                 out_path = os.path.join(tmp, f"{name}.json")
@@ -367,19 +371,20 @@ class TestStatsTemplatesHardening(unittest.TestCase):
 
         expected_u = 17.0
         expected_sigma = math.sqrt((5.0 * 5.0 * 11.0 / 12.0) * (1.0 - 504.0 / 990.0))
-        expected_z = (expected_u - 12.5) / expected_sigma
+        # Continuity correction (|U - mu| - 0.5) / sigma matches scipy.stats.mannwhitneyu default
+        expected_z = max(0.0, abs(expected_u - 12.5) - 0.5) / expected_sigma
         expected_p = common.normal_two_sided_p(expected_z)
 
-        self.assertEqual(impl, "normal-approx-fallback")
+        self.assertEqual(impl, "pure-python-mann-whitney-tie-corrected")
         self.assertEqual(u_stat, expected_u)
         self.assertLess(
             abs(p_val - expected_p),
             1e-12,
-            f"tie-corrected Mann-Whitney p was {p_val}, expected {expected_p} (untied would wrongly be 0.3472)",
+            f"tie-corrected Mann-Whitney p was {p_val}, expected {expected_p} (untied would wrongly be 0.402)",
         )
 
         # Degenerate all-equal tie case: sigma == 0 -> no ZeroDivisionError, U = na*nb/2 = 6.0, p = 1.0
-        self.assertEqual(impl_deg, "normal-approx-fallback")
+        self.assertEqual(impl_deg, "pure-python-mann-whitney-tie-corrected")
         self.assertEqual(u_deg, 6.0)
         self.assertEqual(p_deg, 1.0)
 

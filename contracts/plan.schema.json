@@ -40,6 +40,10 @@
       "maxItems": 2,
       "items": { "type": "string", "minLength": 1 }
     },
+    "analysis_angles": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
     "classification_enabled": { "type": "boolean" },
     "exploratory_columns": {
       "type": "array",
@@ -48,6 +52,22 @@
     },
     "causal_design": {
       "enum": ["none", "observational", "rct", "ab-test", "did", "rdd", "iv", "quasi-experimental"]
+    },
+    "causal_diagnostics": {
+      "type": ["object", "null"],
+      "properties": {
+        "required_checks": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "result_ids": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" }
+        },
+        "verified": { "type": "boolean" },
+        "summary": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
     },
     "viability": {
       "type": "object",
