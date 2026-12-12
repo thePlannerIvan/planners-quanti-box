@@ -1477,6 +1477,78 @@ test('Slice 5C: unbound_prose_number whitelists word-bounded product spec tokens
   }
 });
 
+test('Slice 2F: renaming plan.context_id (even after cleaning old report/manifest or with null audit_layer.path same-project verified_analysis) never self-locks design/preflight/final or pollutes derived_from_sources', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-ctx-rename-'));
+  try {
+    const csvPath = path.join(tmp, 'raw.csv');
+    fs.writeFileSync(csvPath, 'note_id,channel,notes,engagement\nn1,A,95,720\nn2,B,18,1500\n', 'utf8');
+    const runDir = path.join(tmp, 'run');
+    fs.mkdirSync(runDir, { recursive: true });
+
+    assert.equal((await runQuanti(['inspect', csvPath, '--output', path.join(runDir, 'data-profile.json')])).status, 0);
+    const prof = JSON.parse(fs.readFileSync(path.join(runDir, 'data-profile.json'), 'utf8'));
+    const cfgPath = path.join(tmp, 'inputs.json');
+    fs.writeFileSync(cfgPath, JSON.stringify([
+      { path: csvPath, source_id: 'src-raw', provenance: 'source', coverage: 'full', role: '一手渠道汇总' },
+    ]), 'utf8');
+    assert.equal(
+      (await runQuanti([
+        'normalize', '--inputs-config', cfgPath,
+        '--output', path.join(runDir, 'analysis-dataset.jsonl'),
+        '--manifest', path.join(runDir, 'dataset-manifest.json'),
+        '--source-index', path.join(runDir, 'source-index.json'),
+        '--source-snapshot', prof.snapshot.sha256,
+      ])).status,
+      0,
+    );
+
+    fs.writeFileSync(path.join(runDir, 'plan.json'), JSON.stringify(makePlan({ tier: 'standard', context_id: 'ctx-v1' }), null, 2));
+    await runComputeFixture(runDir);
+    fs.writeFileSync(path.join(runDir, 'report-spec.json'), JSON.stringify(makeReportSpec({ tier: 'standard', context_id: 'ctx-v1' }), null, 2));
+    assert.equal((await runQuanti(['render', runDir])).status, 0);
+    const fin1 = await runQuanti(['check', runDir, '--stage', 'final', '--json']);
+    assert.equal(fin1.status, 0, `initial final check failed:\n${fin1.stdout}\n${fin1.stderr}`);
+
+    // Also simulate a historical same-project verified_analysis entry with null audit_layer.path (no upstream_source_index)
+    const siPath = path.join(runDir, 'source-index.json');
+    const siDoc1 = JSON.parse(fs.readFileSync(siPath, 'utf8'));
+    const selfEntry = structuredClone(siDoc1.sources.find((s) => s.source_id === 'quanti-ctx-v1'));
+    selfEntry.source_id = 'quanti-legacy-self';
+    selfEntry.audit_layer.path = null;
+    selfEntry.audit_layer.sha256 = null;
+    siDoc1.sources.push(selfEntry);
+    fs.writeFileSync(siPath, `${JSON.stringify(siDoc1, null, 2)}\n`, 'utf8');
+    assert.equal((await invokeFactCheck(['ledger', 'stamp', siPath, '--strict-files'])).status, 0);
+
+    // Rename context_id -> ctx-v2 and remove stale rendered outputs before design/preflight re-checks
+    fs.rmSync(path.join(runDir, 'analysis-report.md'), { force: true });
+    fs.rmSync(path.join(runDir, 'analysis-report.html'), { force: true });
+    fs.rmSync(path.join(runDir, 'verified-analysis.json'), { force: true });
+    fs.writeFileSync(path.join(runDir, 'plan.json'), JSON.stringify(makePlan({ tier: 'standard', context_id: 'ctx-v2' }), null, 2));
+    fs.writeFileSync(path.join(runDir, 'report-spec.json'), JSON.stringify(makeReportSpec({ tier: 'standard', context_id: 'ctx-v2' }), null, 2));
+
+    const des2 = await runQuanti(['check', runDir, '--stage', 'design', '--json']);
+    assert.equal(des2.status, 0, `design check after context_id rename self-locked:\n${des2.stdout}\n${des2.stderr}`);
+
+    await runComputeFixture(runDir);
+    const pre2 = await runQuanti(['check', runDir, '--stage', 'preflight', '--json']);
+    assert.equal(pre2.status, 0, `preflight check after context_id rename self-locked:\n${pre2.stdout}\n${pre2.stderr}`);
+
+    assert.equal((await runQuanti(['render', runDir])).status, 0);
+    const fin2 = await runQuanti(['check', runDir, '--stage', 'final', '--json']);
+    assert.equal(fin2.status, 0, `final check after context_id rename self-locked:\n${fin2.stdout}\n${fin2.stderr}`);
+
+    const va2 = JSON.parse(fs.readFileSync(path.join(runDir, 'verified-analysis.json'), 'utf8'));
+    assert.equal(va2.source_id, 'quanti-ctx-v2');
+    assert.deepEqual(va2.derived_from_sources, ['src-raw'], `derived_from_sources must exclude all same-project verified_analysis entries, got ${JSON.stringify(va2.derived_from_sources)}`);
+    const siDoc2 = JSON.parse(fs.readFileSync(siPath, 'utf8'));
+    assert.deepEqual(siDoc2.sources.map((s) => s.source_id), ['src-raw', 'quanti-ctx-v2']);
+    assert.equal((await invokeFactCheck(['ledger', 'validate', siPath, '--strict-files'])).status, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 
 
 

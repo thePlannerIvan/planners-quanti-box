@@ -105,7 +105,7 @@ We test **observable external behavior through three existing high-level seams**
 - `planners-quali-box` reverse intake (`ingest --from-quanti-analysis`, `--where` slicing, and `upstream_metric_refs` verification) — specified in the sibling `planners-quali-box` Wave 2 Spec.
 - Mutating `planners-fact-check` `source-index/3.0.0` core schema or adding a fourth `来源等级（Provenance）` enum.
 - Supporting multi-table SQL joins inside `compute` write-back (write-back targets a single explicitly identified base table in `dataset-manifest.json`).
-- Runtime syncing (`publish_skills.py`) or GitHub pushing (gated on post-implementation real-world mixed-dataset dogfooding and visual sign-off).
+- Syncing local runtime copies or pushing to GitHub (gated on post-implementation real-world mixed-dataset dogfooding and visual sign-off).
 
 ---
 

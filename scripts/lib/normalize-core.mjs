@@ -1425,18 +1425,16 @@ export async function runNormalizeCommand(argv) {
   loadAndValidateSchema(MANIFEST_SCHEMA, manifest, 'dataset-manifest');
   writeJson(manifestPath, manifest);
 
-  // Register ALL sources + blind spots + stamp in ONE batch via planners-fact-check!
+    // Register ALL sources + blind spots + stamp in ONE batch via planners-fact-check!
   const indexDir = path.dirname(indexPath);
   fs.mkdirSync(indexDir, { recursive: true });
   const cwd = safeRealpath(process.cwd());
   const sourceRoot = toPosixRelative(indexDir, cwd);
-  const repairedBySourceId = new Map();
 
   const batchItems = specs.map((s) => {
     const skipped = isSkippedCoverage(s.coverage);
     const active = loadedActive.find((a) => a.sourceId === s.sourceId);
     const rf = active?.repairedFromMeta ?? null;
-    if (rf) repairedBySourceId.set(s.sourceId, rf);
     const originAbs = rf ? rf.rawPath : s.absPath;
     const originRel = toPosixRelative(cwd, originAbs);
     const item = {
@@ -1477,6 +1475,7 @@ export async function runNormalizeCommand(argv) {
         },
       ];
       if (rf) {
+        item.analysis_artifacts = buildRepairedAuditArtifacts(rf, indexDir);
         item.anchors.push(
           {
             kind: REPAIR_ANCHOR_KINDS.WORKING_FILE,
@@ -1543,21 +1542,10 @@ export async function runNormalizeCommand(argv) {
   }
 
   const hasGlobalBlindSpots = globalBlindSpots.length > 0;
-  const needsPostBatchStamp = hasGlobalBlindSpots || repairedBySourceId.size > 0;
   await runFactCheck(
-    ['ledger', 'register-batch', indexPath, ...(needsPostBatchStamp ? [] : ['--stamp', '--strict-files'])],
+    ['ledger', 'register-batch', indexPath, ...(hasGlobalBlindSpots ? [] : ['--stamp', '--strict-files'])],
     JSON.stringify(batchItems),
   );
-  if (repairedBySourceId.size > 0) {
-    const idxDoc = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
-    for (const src of idxDoc.sources ?? []) {
-      const rep = repairedBySourceId.get(src?.source_id);
-      if (!rep || !src?.audit_layer) continue;
-      src.audit_layer.analysis_artifacts = buildRepairedAuditArtifacts(rep, indexDir);
-    }
-    idxDoc.index_sha256 = null;
-    fs.writeFileSync(indexPath, `${JSON.stringify(idxDoc, null, 2)}\n`, 'utf8');
-  }
   if (hasGlobalBlindSpots) {
     for (const bs of globalBlindSpots) {
       const gap = bs.gap_scope ?? bs.scope;
@@ -1569,8 +1557,6 @@ export async function runNormalizeCommand(argv) {
         '--impact', String(bs.impact),
       ]);
     }
-  }
-  if (needsPostBatchStamp) {
     await runFactCheck(['ledger', 'stamp', indexPath, '--strict-files']);
   }
 

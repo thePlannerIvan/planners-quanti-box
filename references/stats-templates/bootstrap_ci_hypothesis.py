@@ -50,8 +50,9 @@ def mann_whitney_test(a, b):
         res = sp_stats.mannwhitneyu(a, b, alternative="two-sided")
         return float(res.statistic), float(res.pvalue), "scipy.stats.mannwhitneyu"
     except Exception:
-        # Pure-Python U statistic with normal approximation
+        # Pure-Python U statistic with tie-corrected normal approximation
         na, nb = len(a), len(b)
+        n_total = na + nb
         u = 0.0
         for x in a:
             for y in b:
@@ -60,8 +61,19 @@ def mann_whitney_test(a, b):
                 elif x == y:
                     u += 0.5
         mu = na * nb / 2.0
-        sigma = math.sqrt(na * nb * (na + nb + 1.0) / 12.0)
-        z = (u - mu) / sigma if sigma > 0 else 0.0
+        tie_counts = {}
+        for v in a:
+            tie_counts[v] = tie_counts.get(v, 0) + 1
+        for v in b:
+            tie_counts[v] = tie_counts.get(v, 0) + 1
+        tie_sum = sum(t ** 3 - t for t in tie_counts.values() if t > 1)
+        denom = n_total ** 3 - n_total
+        tie_factor = (1.0 - tie_sum / denom) if denom > 0 else 0.0
+        var_u = (na * nb * (n_total + 1.0) / 12.0) * max(0.0, tie_factor)
+        sigma = math.sqrt(var_u)
+        if sigma <= 0.0:
+            return u, 1.0, "normal-approx-fallback"
+        z = (u - mu) / sigma
         return u, normal_two_sided_p(z), "normal-approx-fallback"
 
 

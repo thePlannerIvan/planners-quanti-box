@@ -1350,6 +1350,7 @@ test('Slice 6 (T-06): SKILL.md, references/, README.md, and gallery pass full De
     ['evals/build_chart_gallery.mjs', gallerySrc],
   ]) {
     assert.equal(/\bMode 1\b/.test(content), false, `${label} must not leak internal prototype label "Mode 1"`);
+    assert.equal(/账本|样本账目|来源索引|护栏|闸门|围栏|防线|审阅页|审计副本|Storyline 工作台|核查工作台/.test(content), false, `${label} must not contain GLOSSARY _Avoid_ terms`);
   }
   assert.equal(/retired #111 dark slab/i.test(shellHtml), false, 'report-shell.html must not leak migration comment "(retired #111 dark slab)"');
 });

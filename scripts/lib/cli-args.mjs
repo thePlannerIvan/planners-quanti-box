@@ -38,6 +38,7 @@ export function parseStrictArgs(argv, { booleans = [], values = [], multiValues 
     const token = argv[i];
     if (token === '--') {
       passthrough = argv.slice(i + 1);
+      positionals.push(...passthrough);
       break;
     }
     if (token === '--help' || token === '-h') {

@@ -50,9 +50,14 @@ def serialize_cell(val):
         return val.strftime("%Y-%m-%dT%H:%M:%S")
     if isinstance(val, datetime.date):
         return val.strftime("%Y-%m-%d")
+    if isinstance(val, datetime.time):
+        return val.isoformat()
     if isinstance(val, (int, float)):
-        if isinstance(val, float) and (math.isnan(val) or math.isinf(val)):
-            return ""
+        if isinstance(val, float):
+            if math.isnan(val) or math.isinf(val):
+                return ""
+            if val.is_integer():
+                return int(val)
         return val
     return str(val).strip()
 
@@ -412,7 +417,7 @@ def process_xlsx(file_path, sheet_arg, header_row_spec, *, meta_only=False, insp
             'Missing Python package "openpyxl" required to read .xlsx/.xlsm files. '
             "Install with: python3 -m pip install openpyxl\n"
         )
-        sys.exit(3)
+        sys.exit(1)
 
     wb = openpyxl.load_workbook(file_path, data_only=True, read_only=True)
     try:
@@ -517,7 +522,7 @@ def process_xls(file_path, sheet_arg, header_row_spec, *, meta_only=False, inspe
             'Missing Python package "xlrd" required to read legacy .xls files. '
             "Install with: python3 -m pip install xlrd\n"
         )
-        sys.exit(3)
+        sys.exit(1)
 
     wb = xlrd.open_workbook(file_path, on_demand=True)
     try:
@@ -624,7 +629,7 @@ def main():
     file_path = os.path.abspath(args.input)
     if not os.path.isfile(file_path):
         sys.stderr.write(f"Excel file does not exist: {file_path}\n")
-        sys.exit(2)
+        sys.exit(1)
 
     ext = os.path.splitext(file_path)[1].lower()
     try:

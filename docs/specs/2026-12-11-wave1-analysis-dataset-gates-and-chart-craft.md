@@ -125,7 +125,7 @@ We test **observable external behavior at three existing high-level seams** with
 - **Wave 2 `Quanti → Quali` Reverse Dataset Write-Back**: `quanti.mjs compute` writing appended row-level derived feature/segment columns back to `analysis-dataset.jsonl` with origin-immutability verification and `verified-analysis.json` hash binding (scheduled for Wave 2 alongside `planners-quali-box`'s `--from-quanti-analysis` intake and validated on a real mixed metrics+text dataset).
 - Merging qualitative and quantitative deliverables into a single combined report (`ADR-0001` keeps dual independent reports as default).
 - Adding external npm dependencies, client-side charting libraries, or a fourth `来源等级（Provenance）` enum.
-- Refreshing public README showcase screenshots, syncing local runtimes (`publish_skills.py`), or pushing to GitHub (gated on post-implementation visual verification and explicit sign-off).
+- Refreshing public README showcase screenshots, syncing local runtime copies, or pushing to GitHub (gated on post-implementation visual verification and explicit sign-off).
 
 ---
 

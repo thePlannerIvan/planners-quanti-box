@@ -359,3 +359,70 @@ test('quanti-box charts.mjs caches Intl.NumberFormat instances and renders heatm
   }, { resolveDatum, plainText });
   assert.ok(smSvg.includes('<svg') && smSvg.includes('polyline'));
 });
+
+test('quanti-box normalize registers repaired_from analysis_artifacts natively in a single atomic register-batch call without post-batch re-stamp backdoor', async () => {
+  const { getFactCheckStats, invokeFactCheck, resetFactCheckStats } = await import('./lib/fact-check-client.mjs');
+  const tmp = makeTempDir('quanti-repaired-native-');
+  const origForce = process.env.PLANNERS_FORCE_CLI;
+  try {
+    delete process.env.PLANNERS_FORCE_CLI;
+    fs.mkdirSync(path.join(tmp, 'raw'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'work'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'raw', 'dirty.tsv'), 'id\tbrand\trev\n1\tA\t100\nid\tbrand\trev\n2\tB\t200\n', 'utf8');
+    fs.writeFileSync(path.join(tmp, 'work', 'clean.tsv'), 'id\tbrand\trev\n1\tA\t100\n2\tB\t200\n', 'utf8');
+    fs.writeFileSync(path.join(tmp, 'work', 'repair.py'), '#!/usr/bin/env python3\nprint("dedup stitched header")\n', 'utf8');
+    const logPath = path.join(tmp, 'work', 'repair-log.md');
+    fs.writeFileSync(logPath, '# Repair Log\n\n- Removed duplicate stitched header at line 3.\n', 'utf8');
+
+    const cfgPath = path.join(tmp, 'inputs-config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify([
+      {
+        source_id: 'src-repaired',
+        path: path.join(tmp, 'work', 'clean.tsv'),
+        table_id: 'observations',
+        kind: 'workbook',
+        provenance: 'source',
+        coverage: 'full',
+        repaired_from: {
+          path: path.join(tmp, 'raw', 'dirty.tsv'),
+          script: path.join(tmp, 'work', 'repair.py'),
+          log: logPath,
+          summary: '去重拼接表头',
+        },
+      },
+    ], null, 2), 'utf8');
+
+    const outDir = path.join(tmp, 'run-esm');
+    const siPath = path.join(outDir, 'source-index.json');
+    resetFactCheckStats();
+    const res = await runQuantiCli([
+      'normalize',
+      '--inputs-config', cfgPath,
+      '--output', path.join(outDir, 'analysis-dataset.jsonl'),
+      '--manifest', path.join(outDir, 'dataset-manifest.json'),
+      '--source-index', siPath,
+    ]);
+    assert.equal(res.code, 0, `repaired_from normalize failed: ${res.stderr}\n${res.stdout}`);
+    const stats = getFactCheckStats();
+    assert.deepEqual(
+      stats,
+      { esm: 2, cli: 0 },
+      `repaired_from normalize must invoke fact-check exactly twice (init + atomic register-batch --stamp) with zero post-batch overwrite/re-stamp, got ${JSON.stringify(stats)}`,
+    );
+
+    const valClean = await invokeFactCheck(['ledger', 'validate', siPath, '--strict-files']);
+    assert.equal(valClean.status, 0, `fact-check validate failed on native repaired_from entry: ${valClean.stdout}`);
+
+    const siDoc = JSON.parse(fs.readFileSync(siPath, 'utf8'));
+    assert.equal(siDoc.sources[0].audit_layer.analysis_artifacts.length, 3);
+
+    fs.appendFileSync(logPath, '\n- tampered\n', 'utf8');
+    const valTampered = await invokeFactCheck(['ledger', 'validate', siPath, '--strict-files']);
+    assert.notEqual(valTampered.status, 0, 'fact-check validate --strict-files must reject tampered repair-log.md');
+    assert.ok(valTampered.json?.errors?.some((e) => e.code === 'repaired_log_hash_mismatch'));
+  } finally {
+    if (origForce === undefined) delete process.env.PLANNERS_FORCE_CLI;
+    else process.env.PLANNERS_FORCE_CLI = origForce;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

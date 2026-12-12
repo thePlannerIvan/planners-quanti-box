@@ -257,6 +257,132 @@ class TestStatsTemplatesHardening(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, f"{name} failed: {proc.stderr}\n{proc.stdout}")
                 self.assertTrue(os.path.isfile(out_path))
 
+    def test_unknown_table_id_exits_2_with_stderr_diagnostic_and_never_falls_back(self):
+        with tempfile.TemporaryDirectory(prefix="quanti-unknown-table-") as tmp:
+            # Create analysis-dataset.jsonl (decoy fallback) AND dataset-manifest.json with two explicit tables
+            decoy_path = os.path.join(tmp, "analysis-dataset.jsonl")
+            orders_path = os.path.join(tmp, "normalized-orders.jsonl")
+            users_path = os.path.join(tmp, "normalized-users.jsonl")
+            for p, val in [(decoy_path, 999), (orders_path, 10), (users_path, 20)]:
+                with open(p, "w", encoding="utf-8") as fh:
+                    for i in range(4):
+                        fh.write(json.dumps({"group": "A" if i < 2 else "B", "orders": val + i}) + "\n")
+            manifest = {
+                "tables": [
+                    {"table_id": "orders", "path": "normalized-orders.jsonl"},
+                    {"table_id": "users", "path": "normalized-users.jsonl"},
+                ]
+            }
+            with open(os.path.join(tmp, "dataset-manifest.json"), "w", encoding="utf-8") as fh:
+                json.dump(manifest, fh)
+
+            # 1. Valid --table users succeeds and reads normalized-users.jsonl
+            ok_out = os.path.join(tmp, "ok.json")
+            ok_proc = subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(TPL_DIR, "distribution_iqr.py"),
+                    "--run-dir", tmp,
+                    "--out", ok_out,
+                    "--table", "users",
+                    "--col", "orders",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+
+            # 2. Unknown --table typo_orders MUST exit 2 with clear diagnostic on stderr and write NO output file
+            bad_out = os.path.join(tmp, "bad.json")
+            bad_proc = subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(TPL_DIR, "distribution_iqr.py"),
+                    "--run-dir", tmp,
+                    "--out", bad_out,
+                    "--table", "typo_orders",
+                    "--col", "orders",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(bad_proc.returncode, 2, f"expected exit 2 for unknown --table, got {bad_proc.returncode}")
+            self.assertIn("typo_orders", bad_proc.stderr)
+            self.assertIn("orders", bad_proc.stderr)
+            self.assertFalse(os.path.exists(bad_out), "must NOT write output file on unknown --table")
+
+            # 3. Unknown --table when dataset-manifest.json is absent MUST also exit 2 (never silently load default table)
+            os.remove(os.path.join(tmp, "dataset-manifest.json"))
+            no_mf_out = os.path.join(tmp, "no_mf.json")
+            no_mf_proc = subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(TPL_DIR, "grouped_comparison.py"),
+                    "--run-dir", tmp,
+                    "--out", no_mf_out,
+                    "--table", "typo_orders",
+                    "--group", "group",
+                    "--metric", "orders",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(no_mf_proc.returncode, 2, f"expected exit 2 without manifest, got {no_mf_proc.returncode}")
+            self.assertIn("typo_orders", no_mf_proc.stderr)
+            self.assertFalse(os.path.exists(no_mf_out))
+
+    def test_mann_whitney_without_scipy_applies_tie_variance_correction_and_handles_all_equal_ties(self):
+        boot = load_module("boot_mw_ties", "bootstrap_ci_hypothesis.py")
+        common = load_module("_common_mw_ref", "_common.py")
+
+        # Heavy ties across groups:
+        # a = [5, 5, 5, 5, 10] (na = 5), b = [5, 5, 5, 5, 1] (nb = 5), n_total = 10
+        # Tied value 5 appears t = 8 times -> t^3 - t = 512 - 8 = 504; n_total^3 - n_total = 990
+        # Untied var = 5 * 5 * 11 / 12 = 275 / 12
+        # Tie-corrected var = (275 / 12) * (1 - 504 / 990) = (275 / 12) * (486 / 990) = 11.25 -> sigma = sqrt(11.25)
+        # U count:
+        # - each of four 5s in a vs four 5s in b (4 * 4 * 0.5 = 8.0) + vs 1 in b (4 * 1 * 1.0 = 4.0) = 12.0
+        # - 10 in a vs all 5 in b = 5.0 -> total U = 17.0, mu = 12.5
+        a = [5.0, 5.0, 5.0, 5.0, 10.0]
+        b = [5.0, 5.0, 5.0, 5.0, 1.0]
+        all_eq_a = [7.0, 7.0, 7.0, 7.0]
+        all_eq_b = [7.0, 7.0, 7.0]
+
+        saved_scipy = sys.modules.get("scipy")
+        saved_stats = sys.modules.get("scipy.stats")
+        sys.modules["scipy"] = None  # type: ignore
+        sys.modules["scipy.stats"] = None  # type: ignore
+        try:
+            u_stat, p_val, impl = boot.mann_whitney_test(a, b)
+            u_deg, p_deg, impl_deg = boot.mann_whitney_test(all_eq_a, all_eq_b)
+        finally:
+            if saved_scipy is not None:
+                sys.modules["scipy"] = saved_scipy
+            else:
+                sys.modules.pop("scipy", None)
+            if saved_stats is not None:
+                sys.modules["scipy.stats"] = saved_stats
+            else:
+                sys.modules.pop("scipy.stats", None)
+
+        expected_u = 17.0
+        expected_sigma = math.sqrt((5.0 * 5.0 * 11.0 / 12.0) * (1.0 - 504.0 / 990.0))
+        expected_z = (expected_u - 12.5) / expected_sigma
+        expected_p = common.normal_two_sided_p(expected_z)
+
+        self.assertEqual(impl, "normal-approx-fallback")
+        self.assertEqual(u_stat, expected_u)
+        self.assertLess(
+            abs(p_val - expected_p),
+            1e-12,
+            f"tie-corrected Mann-Whitney p was {p_val}, expected {expected_p} (untied would wrongly be 0.3472)",
+        )
+
+        # Degenerate all-equal tie case: sigma == 0 -> no ZeroDivisionError, U = na*nb/2 = 6.0, p = 1.0
+        self.assertEqual(impl_deg, "normal-approx-fallback")
+        self.assertEqual(u_deg, 6.0)
+        self.assertEqual(p_deg, 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

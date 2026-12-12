@@ -9,23 +9,34 @@ for the regularized incomplete beta function I_x(a, b) (< 1e-10 vs scipy.stats.t
 import json
 import math
 import os
+import sys
 
 
 def load_table_rows(run_dir, table_id=None, include_duplicates=False):
     manifest_path = os.path.join(run_dir, "dataset-manifest.json")
     analysis_path = os.path.join(run_dir, "analysis-dataset.jsonl")
     data_path = analysis_path if os.path.isfile(analysis_path) else os.path.join(run_dir, "normalized-dataset.jsonl")
+    target_id = str(table_id).strip() if table_id is not None else ""
     if os.path.isfile(manifest_path):
         with open(manifest_path, encoding="utf-8") as mfh:
             manifest = json.load(mfh)
         tables = manifest.get("tables") or []
-        chosen = (
-            next((t for t in tables if t.get("table_id") == table_id), None)
-            if table_id
-            else (tables[0] if tables else None)
-        )
-        if chosen:
+        if target_id:
+            chosen = next((t for t in tables if t.get("table_id") == target_id), None)
+            if chosen is None:
+                avail = ", ".join(str(t.get("table_id", "")) for t in tables if t.get("table_id")) or "(none)"
+                sys.stderr.write(
+                    f'Error: unknown --table "{target_id}" (not found in dataset-manifest.json; available tables: {avail})\n'
+                )
+                raise SystemExit(2)
             data_path = os.path.join(run_dir, chosen["path"])
+        elif tables:
+            data_path = os.path.join(run_dir, tables[0]["path"])
+    elif target_id:
+        sys.stderr.write(
+            f'Error: --table "{target_id}" specified, but dataset-manifest.json was not found in {run_dir}\n'
+        )
+        raise SystemExit(2)
     rows = []
     with open(data_path, encoding="utf-8") as fh:
         for line in fh:

@@ -20,7 +20,7 @@ export const EXTERNAL_DEPENDENCY_RULES = [
 ];
 
 const UNRESOLVED_PLACEHOLDER_RE = /\{\{[A-Z0-9_]+\}\}/g;
-const PLACEHOLDER_SLOT_RE = /\{\{([A-Z0-9_]+)\}\}/g;
+const TEMPLATE_SLOT_RE = /\{\{([A-Z0-9_]+)\}\}/g;
 
 function countRegexMatches(text, re) {
   const counts = new Map();
@@ -54,9 +54,10 @@ export function injectWatermark(html, watermark = CANONICAL_WATERMARK) {
 }
 
 /**
- * Assemble a self-contained HTML report using single-pass placeholder substitution on frameHtml ONLY
- * (never re-scanning or re-substituting user contentHtml / placeholder values, preventing {{WATERMARK}} / {{FOO}} injection)
- * and refuse disk writes on external dependencies or unresolved frame placeholders.
+ * Assemble a self-contained HTML report in a SINGLE pass over `frameHtml` so user-supplied
+ * content/placeholder values containing `{{WATERMARK}}` or `{{FOO}}` are NEVER re-substituted
+ * or mistaken for unresolved template slots, and `placeholders.WATERMARK` can NEVER blank out
+ * or override the report watermark.
  */
 export function assembleReport({
   frameHtml,
@@ -67,29 +68,29 @@ export function assembleReport({
   allowExternal = false,
   outPath = null,
 }) {
-  const frame = String(frameHtml ?? '');
-  const normalizedWatermark = String(watermark ?? '').trim();
-
-  const slots = Object.create(null);
-  slots.REPORT_STYLE = String(styleCss ?? '');
-  slots.REPORT_CONTENT = String(contentHtml ?? '');
-  slots.WATERMARK = normalizedWatermark;
+  const normalizedWatermark = String(watermark ?? CANONICAL_WATERMARK).trim();
+  const slotMap = new Map();
   for (const [key, value] of Object.entries(placeholders ?? {})) {
-    slots[key] = String(value ?? '');
+    if (key === 'WATERMARK') continue;
+    slotMap.set(key, String(value ?? ''));
   }
+  slotMap.set('REPORT_STYLE', String(styleCss ?? ''));
+  slotMap.set('REPORT_CONTENT', String(contentHtml ?? ''));
+  slotMap.set('WATERMARK', normalizedWatermark);
 
-  let hadWatermarkSlot = false;
+  const frame = String(frameHtml ?? '');
   const unresolvedSet = new Set();
-  let html = frame.replace(PLACEHOLDER_SLOT_RE, (full, key) => {
-    if (key === 'WATERMARK') hadWatermarkSlot = true;
-    if (Object.prototype.hasOwnProperty.call(slots, key)) {
-      return slots[key];
+  let watermarkReplacedInFrame = false;
+  let html = frame.replace(TEMPLATE_SLOT_RE, (full, key) => {
+    if (!slotMap.has(key)) {
+      unresolvedSet.add(full);
+      return full;
     }
-    unresolvedSet.add(full);
-    return full;
+    if (key === 'WATERMARK') watermarkReplacedInFrame = true;
+    return slotMap.get(key);
   });
 
-  if (!hadWatermarkSlot && normalizedWatermark && !html.includes(normalizedWatermark)) {
+  if (normalizedWatermark && !watermarkReplacedInFrame && !html.includes(normalizedWatermark)) {
     html = appendFallbackWatermark(html, normalizedWatermark);
   }
 

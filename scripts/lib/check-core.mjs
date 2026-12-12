@@ -55,14 +55,17 @@ const VALID_QUICK_PROVENANCES = new Set(['source']);
 const STALE_SELF_HANDOFF_CODES = new Set([
   'origin_hash_mismatch',
   'origin_bytes_mismatch',
+  'origin_file_absent',
   'verified_analysis_artifact_hash_mismatch',
+  'verified_analysis_artifact_missing',
   'audit_layer_hash_mismatch',
+  'audit_layer_missing',
 ]);
 
 function isSelfHandoffEntry(s, siPath, runDir) {
   if (s?.audit_layer?.mode !== 'verified_analysis') return false;
   if (s.audit_layer.upstream_source_index) return false;
-  if (!s.audit_layer.path) return false;
+  if (!s.audit_layer.path) return true;
   const siDir = path.dirname(siPath);
   return path.resolve(siDir, s.audit_layer.path) === path.resolve(runDir, 'verified-analysis.json');
 }
@@ -712,17 +715,14 @@ async function registerVerifiedAnalysisHandoff(runDir, { profile, plan, spec, re
     return null;
   }
 
-  // If plan.context_id changed, prune stale prior self-handoff entries under old source_id before re-registering
-  const staleSelfIds = new Set(
-    (siDoc.sources || [])
-      .filter((s) => s.source_id !== verifiedSourceId && isSelfHandoffEntry(s, siPath, runDir))
-      .map((s) => s.source_id),
-  );
-  if (staleSelfIds.size > 0) {
-    siDoc.sources = (siDoc.sources || []).filter((s) => !staleSelfIds.has(s.source_id));
-    siDoc.index_sha256 = null;
-    fs.writeFileSync(siPath, `${JSON.stringify(siDoc, null, 2)}\n`, 'utf8');
-  }
+  // If plan.context_id changed, replace stale prior self-handoff IDs atomically inside fact-check ledger register
+  const staleSelfIds = [
+    ...new Set(
+      (siDoc.sources || [])
+        .filter((s) => s.source_id !== verifiedSourceId && isSelfHandoffEntry(s, siPath, runDir))
+        .map((s) => s.source_id),
+    ),
+  ];
 
   const manifestPath = path.join(runDir, 'verified-analysis.json');
   const datasetArtifact = resolveHandoffDatasetArtifact(runDir, results, manifest, warnings);
@@ -775,6 +775,7 @@ async function registerVerifiedAnalysisHandoff(runDir, { profile, plan, spec, re
     '--audit-method', 'planners-quanti-box/v3',
     '--analysis-artifacts', JSON.stringify(ledgerArtifacts),
     '--derived-from-sources', JSON.stringify(derivedFromSources),
+    ...(staleSelfIds.length > 0 ? ['--replace-ids', JSON.stringify(staleSelfIds)] : []),
     '--stamp', '--strict-files',
   ]);
 
