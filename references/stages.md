@@ -45,7 +45,7 @@
 ### 1. 规范清洗、统一 `record_id` 主键、`修复溯源（Repaired Lineage）`与`来源台账（Source Index）`（Standard / Deep 必选）
 
 - 保持原始文件只读不覆盖；运行 `node "<Q>/scripts/quanti.mjs" normalize`（单文件直接传参，多文件、混合来源等级或脏数据修复用 `--inputs-config`），严格执行已确认的 `--entity-key`、`--dedup-policy`（`keep-first` / `keep-last` / `keep-all-tagged` / `error-on-duplicate` / `group-entity`，其中 `group-entity` 按 `source_group + entity_key` 分组内去重并保留跨品牌或跨批次同主键观测）与跨表 `--join-keys` 检查。
-- **统一`记录标识（record_id）`与不可变`分析底表（Analysis Dataset）`**：`normalize` 统一以 `record_id` 作为规范行级主键（导入上游`分析底表`时原样继承 `record_id`；原始表格无 `record_id` 时生成确定性 `record_id`，仅保留 `row_id` 作为 Wave 1 只读兼容镜像），输出不可变规范化底表（如 `analysis-dataset.jsonl`，同时兼容存量 `normalized-dataset.jsonl` 路径）、`dataset-manifest.json` 与经 `planners-fact-check` 校验通过的 `source-index.json`（`source-index/3.0.0`，只读兼容 `2.1.0`）。
+- **统一`记录标识（record_id）`与不可变`分析底表（Analysis Dataset）`**：`normalize` 统一以 `record_id` 作为规范行级主键（导入上游`分析底表`时原样继承 `record_id`；原始表格无 `record_id` 时生成确定性 `record_id`，仅保留 `row_id` 作为 Wave 1 只读兼容镜像），输出不可变规范化底表（如 `analysis-dataset.jsonl`，同时兼容存量 `normalized-dataset.jsonl` 路径）、`dataset-manifest.json` 与经 `planners-fact-check` 校验通过的 `source-index.json`（`source-index/4.0.0`）。
 - **按文件声明 `provenance` 与盲区**：显式声明 `source` / `unverified_summary`，活跃计算严禁消费 `unverified_summary`；部分读取或抽样时显式分离 `--read-scope` 与 `--gap-scope` 并写明 `--reason` 与 `--impact`；`unread` / `excluded` 自动跳过磁盘解析并保留盲区记录。
 - **脏导出`修复溯源（Repaired Lineage）`（`repaired_from`）**：当原始 CSV/TSV/Excel 存在编码破损、表头重复、错列或脏行拼接需脚本清洗时，禁止原地覆写原件，也禁止将脏原件标为 `excluded`/`unread`；须写出独立清洗副本、可复现修复脚本与非空 `repair-log.md`，并在 `--inputs-config` 中按以下约定声明 `repaired_from`（复用三值 `来源等级（Provenance）`，不设第四级枚举）：
 
@@ -68,7 +68,7 @@
 }
 ```
 
-  `normalize` 会自动将未改动原件（`repaired_from.path`）以 `provenance: "source"` 与原件 SHA-256 锁定于 `source-index.json` 的 `origin`，并在 `audit_layer` 与 `dataset-manifest.json` 记录修复脚本、非空日志及修复副本的 SHA-256；`check` 在所有阶段核验全部哈希完整无漂移。
+  `normalize` 会自动将未改动原件（`repaired_from.path`）以 `provenance: "source"` 与原件 SHA-256 锁定于 `source-index.json` 的 `origin`，并在 `audit_layer.artifacts[]`（`repair_log` 标记 `non_empty: true`）、开放 `meta` 与 `dataset-manifest.json` 记录修复脚本、非空日志及修复副本的 SHA-256；`check` 在所有阶段核验全部哈希完整无漂移。
 - **混合数据跨箱接力（`Quali → Quanti`）**：运行 `node "<Q>/scripts/quanti.mjs" normalize --from-quali-analysis <quali-run-dir> --output <analysis-dataset.jsonl>` 原生消费 `planners-quali-box` 产出的`分析底表（Analysis Dataset）`（优先读取 `analysis-dataset.jsonl`，透明兼容存量 `coded-corpus.jsonl`，亦可用 `--analysis-dataset` 或兼容别名 `--coded-corpus` 显式指定）。命令原样继承上游 `record_id`/`source_id` 与 `raw_meta` 数值及属性列、展平 `primary_code`/`codes`/`code__*` 二值列，同时经 `fact-check.mjs ledger import-analysis` 按最差兜底继承 `provenance` 上限（合法原始输入签发 `verified_derived`，混入 `unverified_summary` 拒签）与全部 `blind_spots[]`；后续章节或事实可在 `evidence_refs` 合法引用已登记的 `evidence_id`。
 
 ### 2. 脚本直出计算与`计算轨迹（computation_trace）`绑定
@@ -125,7 +125,7 @@ node "<Q>/scripts/quanti.mjs" visual-smoke <RUN_DIRECTORY> --per-chart
 ```
 
 - `quanti.mjs render` 经`单源编译（Single-source render）`一次产出内容同源的 `analysis-report.html`（瑞士纸白渐进折叠版面、桌面端常驻纸白左侧轻目录与滚动高亮、`<meta name="artifact-version">` 与防遮挡标准水印 `阿祖不看 TVC · demyth.info`）与 `analysis-report.md`（100% 全量展开核心 KPI、正文章节表、全部图表底层数据表、引证定性原音、业务解读、反证与边界）。
-- `quanti.mjs check --stage final` 在内存中确定性重编并逐字节/SHA-256 强比对 `analysis-report.html` 与 `analysis-report.md`（硬阻断直接热改 HTML 或 Markdown），核验全部哈希指纹（含 `repaired_from`、`computation_trace.enriched_dataset` 与跨箱 `evidence_refs`）、离线单文件契约与逐图 `data-render-values-sha256`；通过后自动写出 `verified-analysis.json`——在 `analysis_artifacts[]` 确定性登记带盘面 SHA-256 的 `role: "analysis_results"`（`analysis-results.json`）、`role: "report_markdown"`（`analysis-report.md`）与 `role: "analysis_dataset"`（附 `row_count`、`derived_columns`、`exploratory_columns`；优先挂链 `computation_trace.enriched_dataset`，未回写行级衍生列时优雅回退单表 `normalize` 基表且 `derived_columns: []`、`exploratory_columns: []`；多表且未指定富化快照时省略并告警）——同时以最差兜底血统上限（严禁把 `unverified_summary` 洗白为 `verified_derived`）与递归 `blind_spots[]` 登记回 `source-index.json`（`source-index/3.0.0`），供下游 `planners-quali-box`（`ingest --from-quanti-analysis`）与 `planners-fact-check`（`ledger import-analysis`）直接承接。Quick 档需交接下游时加 `--register-handoff`（默认原始输入为 `source`）。
+- `quanti.mjs check --stage final` 在内存中确定性重编并逐字节/SHA-256 强比对 `analysis-report.html` 与 `analysis-report.md`（硬阻断直接热改 HTML 或 Markdown），核验全部哈希指纹（含 `repaired_from`、`computation_trace.enriched_dataset` 与跨箱 `evidence_refs`）、离线单文件契约与逐图 `data-render-values-sha256`；通过后自动写出 `verified-analysis.json`——在 `artifacts[]` 确定性登记带盘面 SHA-256 的 `role: "analysis_results"`（`analysis-results.json`）、`role: "report_markdown"`（`analysis-report.md`）与 `role: "analysis_dataset"`（附 `row_count`、`derived_columns`、`exploratory_columns`；优先挂链 `computation_trace.enriched_dataset`，未回写行级衍生列时优雅回退单表 `normalize` 基表且 `derived_columns: []`、`exploratory_columns: []`；多表且未指定富化快照时省略并告警）——同时以最差兜底血统上限（严禁把 `unverified_summary` 洗白为 `verified_derived`）与递归 `blind_spots[]` 经规范 `ledger register --json-stdin`（支持声明式 `replaces[]`）登记回 `source-index.json`（`source-index/4.0.0`），供下游 `planners-quali-box`（`ingest --from-quanti-analysis`）与 `planners-fact-check`（`ledger import-analysis`）直接承接。Quick 档需交接下游时加 `--register-handoff`（默认原始输入为 `source`）。
 
 ### 2. `visual-smoke` 与一次`看图核对数据`
 

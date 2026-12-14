@@ -1,5 +1,5 @@
 /**
- * planners-quanti-box 数据清洗、规范去重、多表连接检查与批量 source-index/3.0.0 登记深模块。
+ * planners-quanti-box 数据清洗、规范去重、多表连接检查与批量 source-index/4.0.0 登记深模块。
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -18,6 +18,7 @@ import {
 import { extractCompositeKey, profileColumn } from './inspect-core.mjs';
 import { invokeFactCheck, resolveFactCheckCli } from './fact-check-client.mjs';
 import {
+  CURRENT_SOURCE_INDEX_VERSION,
   PROVENANCE_RANK,
   VALID_PROVENANCES,
   VALID_RAW_PROVENANCES,
@@ -25,9 +26,10 @@ import {
 } from './provenance.mjs';
 import { loadAndValidateSchema } from './schema.mjs';
 import {
+  buildRepairedAnchors,
   buildRepairedAuditArtifacts,
+  buildRepairedMeta,
   formatRepairedAuditMethod,
-  REPAIR_ANCHOR_KINDS,
   resolveRepairedFromSpec,
   safeRealpath,
   toPosixRelative,
@@ -192,6 +194,12 @@ function resolveQualiHandoffBundle(qualiRunArg, codedCorpusArg, customQualiSourc
   } catch (err) {
     cliFail(`Quali 上游 source-index.json 解析失败：${err.message}`, 1);
   }
+  if (upDoc?.contract_version !== CURRENT_SOURCE_INDEX_VERSION) {
+    cliFail(
+      `unsupported_contract_version: Quali 上游 source-index.json 契约版本为 ${JSON.stringify(upDoc?.contract_version ?? null)}，仅支持 ${CURRENT_SOURCE_INDEX_VERSION}`,
+      1,
+    );
+  }
 
   const upById = new Map((upDoc.sources ?? []).map((s) => [s.source_id, s]));
   const upstreamProvs = [];
@@ -205,12 +213,12 @@ function resolveQualiHandoffBundle(qualiRunArg, codedCorpusArg, customQualiSourc
       upstreamProvs.push(upSrc.provenance);
     }
   }
-  const provenanceCeiling = computeProvenanceCeiling(upstreamProvs);
+  const provenanceCeiling = computeProvenanceCeiling(upstreamProvs, { contractVersion: upDoc.contract_version });
   if (!provenanceCeiling) {
     cliFail('Quali 上游来源台账不含任何可读且带合法 provenance 的来源，无法导入', 1);
   }
 
-  const artifacts = Array.isArray(manifest.analysis_artifacts) ? manifest.analysis_artifacts : [];
+  const artifacts = Array.isArray(manifest.artifacts) ? manifest.artifacts : [];
   const analysisDatasetArtifact = artifacts.find(
     (a) => a && typeof a === 'object' && typeof a.path === 'string' && (
       a.role === 'analysis_dataset' || path.basename(a.path) === 'analysis-dataset.jsonl'
@@ -558,7 +566,7 @@ function validateInputSpecs(specs) {
       cliFail(`来源 ${s.sourceId} 的 table_id 非法：${s.tableId}（须匹配 ^[a-z][a-z0-9_-]*$）`);
     }
     if (s.provenance !== undefined && s.provenance !== null && !VALID_RAW_PROVENANCES.has(s.provenance)) {
-      cliFail(`来源 ${s.sourceId} 的 provenance 非法：${s.provenance}（source-index/3.0.0 原始输入仅允许 source | unverified_summary，不新增第四级来源等级）`);
+      cliFail(`来源 ${s.sourceId} 的 provenance 非法：${s.provenance}（source-index/4.0.0 原始输入仅允许 source | unverified_summary，不新增第四级来源等级）`);
     }
     if (!skipped && isBlank(s.provenance)) {
       cliFail(`来源 ${s.sourceId} 必须显式指定 provenance（source | unverified_summary），严禁静默缺省`);
@@ -829,6 +837,11 @@ function evaluateJoinCheck(spec, tablesById) {
   };
 }
 
+const DEPRECATED_SCOPE_FLAGS = Object.freeze({
+  '--scope': '请明确区分 --read-scope（已读范围）与 --gap-scope（未读缺口）',
+  '--coverage-scope': '请明确区分 --read-scope（已读范围）与 --gap-scope（未读缺口）',
+});
+
 export async function runNormalizeCommand(argv) {
   const parsed = parseStrictArgs(argv, {
     booleans: ['--drop-duplicates', '--no-coerce'],
@@ -844,6 +857,7 @@ export async function runNormalizeCommand(argv) {
     aliases: {
       '--out-dataset': '--output',
     },
+    deprecatedFlags: DEPRECATED_SCOPE_FLAGS,
   });
   if (parsed.help) return { code: 0, stdout: NORMALIZE_HELP.trimEnd() };
 
@@ -1425,75 +1439,135 @@ export async function runNormalizeCommand(argv) {
   loadAndValidateSchema(MANIFEST_SCHEMA, manifest, 'dataset-manifest');
   writeJson(manifestPath, manifest);
 
-    // Register ALL sources + blind spots + stamp in ONE batch via planners-fact-check!
+  // Register ALL sources + blind spots + stamp atomically via planners-fact-check (source-index/4.0.0)!
   const indexDir = path.dirname(indexPath);
   fs.mkdirSync(indexDir, { recursive: true });
   const cwd = safeRealpath(process.cwd());
-  const sourceRoot = toPosixRelative(indexDir, cwd);
+
+  const canonicalizePath = (p) => {
+    const abs = path.resolve(p);
+    if (fs.existsSync(abs)) return safeRealpath(abs);
+    const parent = path.dirname(abs);
+    if (parent === abs) return abs;
+    return path.join(canonicalizePath(parent), path.basename(abs));
+  };
+  const isFsRoot = (dir) => path.dirname(dir) === dir;
+  const commonAncestor = (dirs) => {
+    if (!dirs.length) return null;
+    let cur = dirs[0];
+    for (let i = 1; i < dirs.length; i += 1) {
+      const target = dirs[i];
+      while (true) {
+        const rel = path.relative(cur, target);
+        if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) break;
+        const parent = path.dirname(cur);
+        if (parent === cur) return cur;
+        cur = parent;
+      }
+    }
+    return cur;
+  };
+
+  const canonIndexDir = canonicalizePath(indexDir);
+  const inputRelDirs = [];
+  for (const s of specs) {
+    const active = loadedActive.find((a) => a.sourceId === s.sourceId);
+    const rf = active?.repairedFromMeta ?? null;
+    inputRelDirs.push(path.dirname(canonicalizePath(rf ? rf.rawPath : s.absPath)));
+    if (rf) {
+      inputRelDirs.push(
+        path.dirname(canonicalizePath(rf.workingPath)),
+        path.dirname(canonicalizePath(rf.scriptPath)),
+        path.dirname(canonicalizePath(rf.logPath)),
+      );
+    }
+  }
+  const commonWithIdx = commonAncestor([canonIndexDir, ...inputRelDirs]);
+  const commonInputsOnly = commonAncestor(inputRelDirs);
+  const sourceRootAbs = (commonWithIdx && !isFsRoot(commonWithIdx))
+    ? commonWithIdx
+    : (commonInputsOnly && !isFsRoot(commonInputsOnly))
+      ? commonInputsOnly
+      : cwd;
+  const sourceRoot = toPosixRelative(indexDir, sourceRootAbs);
 
   const batchItems = specs.map((s) => {
     const skipped = isSkippedCoverage(s.coverage);
     const active = loadedActive.find((a) => a.sourceId === s.sourceId);
     const rf = active?.repairedFromMeta ?? null;
     const originAbs = rf ? rf.rawPath : s.absPath;
-    const originRel = toPosixRelative(cwd, originAbs);
-    const item = {
-      source_id: s.sourceId,
-      path: originRel,
+    const originRel = toPosixRelative(sourceRootAbs, originAbs);
+    const coverage = {
+      status: s.coverage,
+      read_scope: s.readScope ?? null,
+      reason: s.reason ?? null,
+      impact_if_incomplete: s.impact ?? null,
+    };
+    const baseMeta = {
       kind: s.kind,
-      coverage: s.coverage,
-      ...(s.provenance ? { provenance: s.provenance } : {}),
-      ...(!skipped ? { role: s.role } : s.role ? { role: s.role } : {}),
-      ...(s.readScope ? { read_scope: s.readScope } : {}),
-      ...(s.gapScope ? { gap_scope: s.gapScope } : {}),
-      ...(s.reason ? { reason: s.reason } : {}),
-      ...(s.impact ? { impact: s.impact } : {}),
+      ...(s.role ? { role: s.role } : {}),
       ...(s.url ? { url: s.url } : {}),
       ...(s.acquisition ? { acquisition: s.acquisition } : {}),
       analysis_unit: s.observationUnit,
       conflicts: [],
       notes: s.notes ?? '',
     };
+    const blindSpot = s.gapScope && s.reason && s.impact
+      ? {
+          source_id: s.sourceId,
+          gap_scope: s.gapScope,
+          reason: s.reason,
+          impact: s.impact,
+        }
+      : null;
 
     if (skipped) {
-      item.mode = 'source_file';
-    } else {
-      const range = rowRangesBySourceId.get(s.sourceId);
-      const tableOut = tablePathBySourceId.get(s.sourceId);
-      item.mode = 'normalized_table';
-      item.audit_path = toPosixRelative(indexDir, tableOut);
-      item.audit_method = rf
-        ? formatRepairedAuditMethod('planners-quanti-box/quanti-normalize', rf.summary)
-        : 'planners-quanti-box/quanti-normalize';
-      item.snapshot_sha256 = rf ? rf.workingSha256 : sourceSnapshot;
-      item.counts = { rows: range.rows };
-      item.anchors = [
-        {
-          kind: 'normalized-rows',
-          value: `${range.start}-${range.end}`,
-          note: `本输入在规范化表 ${s.tableId} 中的行区间`,
+      return {
+        source_id: s.sourceId,
+        origin: { path: originRel },
+        ...(s.provenance ? { provenance: s.provenance } : {}),
+        coverage,
+        audit_layer: {
+          mode: 'source_file',
+          path: null,
         },
-      ];
-      if (rf) {
-        item.analysis_artifacts = buildRepairedAuditArtifacts(rf, indexDir);
-        item.anchors.push(
-          {
-            kind: REPAIR_ANCHOR_KINDS.WORKING_FILE,
-            value: toPosixRelative(cwd, rf.workingPath),
-            note: rf.summary,
-          },
-          {
-            kind: REPAIR_ANCHOR_KINDS.SCRIPT,
-            value: toPosixRelative(cwd, rf.scriptPath),
-          },
-          {
-            kind: REPAIR_ANCHOR_KINDS.LOG,
-            value: toPosixRelative(cwd, rf.logPath),
-          },
-        );
-      }
+        meta: baseMeta,
+        ...(blindSpot ? { blind_spot: blindSpot } : {}),
+      };
     }
-    return item;
+
+    const range = rowRangesBySourceId.get(s.sourceId);
+    const tableOut = tablePathBySourceId.get(s.sourceId);
+    const anchors = [
+      {
+        kind: 'normalized-rows',
+        value: `${range.start}-${range.end}`,
+        note: `本输入在规范化表 ${s.tableId} 中的行区间`,
+      },
+      ...(rf ? buildRepairedAnchors(rf, sourceRootAbs) : []),
+    ];
+    return {
+      source_id: s.sourceId,
+      origin: { path: originRel },
+      ...(s.provenance ? { provenance: s.provenance } : {}),
+      coverage,
+      audit_layer: {
+        mode: 'normalized_table',
+        path: toPosixRelative(indexDir, tableOut),
+        method: rf
+          ? formatRepairedAuditMethod('planners-quanti-box/quanti-normalize', rf.summary)
+          : 'planners-quanti-box/quanti-normalize',
+        snapshot_sha256: rf ? rf.workingSha256 : sourceSnapshot,
+        ...(rf ? { artifacts: buildRepairedAuditArtifacts(rf, indexDir) } : {}),
+      },
+      meta: {
+        ...baseMeta,
+        counts: { rows: range.rows },
+        anchors,
+        ...(rf ? { repaired_from: buildRepairedMeta(rf, sourceRootAbs) } : {}),
+      },
+      ...(blindSpot ? { blind_spot: blindSpot } : {}),
+    };
   });
 
   const factCheckCli = resolveFactCheckCli();
@@ -1543,7 +1617,7 @@ export async function runNormalizeCommand(argv) {
 
   const hasGlobalBlindSpots = globalBlindSpots.length > 0;
   await runFactCheck(
-    ['ledger', 'register-batch', indexPath, ...(hasGlobalBlindSpots ? [] : ['--stamp', '--strict-files'])],
+    ['ledger', 'register', indexPath, '--json-stdin', ...(hasGlobalBlindSpots ? [] : ['--stamp', '--strict-files'])],
     JSON.stringify(batchItems),
   );
   if (hasGlobalBlindSpots) {
@@ -1557,7 +1631,7 @@ export async function runNormalizeCommand(argv) {
         '--impact', String(bs.impact),
       ]);
     }
-    await runFactCheck(['ledger', 'stamp', indexPath, '--strict-files']);
+    await runFactCheck(['ledger', 'validate', indexPath, '--stamp', '--strict-files']);
   }
 
   return {

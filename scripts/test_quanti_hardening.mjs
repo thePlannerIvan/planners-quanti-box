@@ -472,7 +472,7 @@ test('Slice 3C: deterministic render & byte-exact/SHA-256 HTML delivery gate blo
 });
 
 /**
- * Helper: build a real source-index/3.0.0 Quali verified run directory using planners-fact-check CLI,
+ * Helper: build a real source-index/4.0.0 Quali verified run directory using planners-fact-check CLI,
  * writing normalized-corpus.jsonl with `raw_meta` (matching planners-quali-box/scripts/lib/ingest-core.mjs:639).
  */
 async function buildSyntheticQualiV3Run(baseDir, {
@@ -594,25 +594,29 @@ async function buildSyntheticQualiV3Run(baseDir, {
   const batchItems = sources.map((src) => {
     const csvFile = path.join(rawDir, `${src.id}.csv`);
     fs.writeFileSync(csvFile, 'id,body\nr1,sample\n', 'utf8');
+    const isSkipped = src.coverage === 'excluded' || src.coverage === 'unread';
     return {
       source_id: src.id,
-      path: `raw/${src.id}.csv`,
-      kind: 'corpus',
-      role: `${src.id} 输入`,
+      origin: { path: `raw/${src.id}.csv` },
       provenance: src.provenance,
-      coverage: src.coverage ?? 'full',
-      ...(src.coverage === 'excluded' || src.coverage === 'unread'
-        ? { reason: '已排除', impact: '不影响分析' }
+      coverage: {
+        status: src.coverage ?? 'full',
+        read_scope: null,
+        reason: isSkipped ? '已排除' : null,
+        impact_if_incomplete: isSkipped ? '不影响分析' : null,
+      },
+      audit_layer: isSkipped
+        ? { mode: 'source_file', path: null }
         : {
             mode: 'normalized_corpus',
-            audit_path: 'normalized-corpus.jsonl',
-            audit_method: 'planners-quali-box/ingest',
-            derived_from_sha256: undefined,
+            path: 'normalized-corpus.jsonl',
+            method: 'planners-quali-box/ingest',
             snapshot_sha256: 'd'.repeat(64),
-          }),
+          },
+      meta: { kind: 'corpus', role: `${src.id} 输入` },
     };
   });
-  await runFc(['ledger', 'register-batch', siPath, '--stamp', '--strict-files'], JSON.stringify(batchItems));
+  await runFc(['ledger', 'register', siPath, '--json-stdin', '--stamp', '--strict-files'], JSON.stringify(batchItems));
 
   const derivedIds = derivedFromSources ?? sources.filter((s) => s.coverage !== 'excluded' && s.coverage !== 'unread').map((s) => s.id);
   const analysisArtifacts = [
@@ -623,30 +627,33 @@ async function buildSyntheticQualiV3Run(baseDir, {
   const manifestPath = path.join(runDir, 'verified-analysis.json');
   fs.writeFileSync(manifestPath, JSON.stringify({
     contract_version: 'verified-analysis/1.0.0',
-    source_id: 'quali-nps-v3',
+    source_id: 'quali-nps-v4',
     report_path: 'report.md',
     kind: 'document',
     role: 'Q2 NPS 定性验证分析',
-    method: 'planners-quali-box/v2',
+    method: 'planners-quali-box/v4',
     source_index: 'source-index.json',
     derived_from_sources: derivedIds,
-    analysis_artifacts: analysisArtifacts,
+    artifacts: analysisArtifacts,
   }, null, 2));
 
-  await runFc([
-    'ledger', 'register', siPath,
-    '--id', 'quali-nps-v3',
-    '--path', 'quali-run/report.md',
-    '--kind', 'document',
-    '--role', 'Q2 NPS 定性验证分析',
-    '--provenance', verifiedProvenance,
-    '--mode', 'verified_analysis',
-    '--audit-path', 'verified-analysis.json',
-    '--audit-method', 'planners-quali-box/v2',
-    '--analysis-artifacts', JSON.stringify(analysisArtifacts),
-    '--derived-from-sources', JSON.stringify(derivedIds),
-    '--stamp', '--strict-files',
-  ]);
+  await runFc(
+    ['ledger', 'register', siPath, '--json-stdin', '--stamp', '--strict-files'],
+    JSON.stringify({
+      source_id: 'quali-nps-v4',
+      origin: { path: 'quali-run/report.md' },
+      provenance: verifiedProvenance,
+      coverage: { status: 'full', read_scope: null, reason: null, impact_if_incomplete: null },
+      audit_layer: {
+        mode: 'verified_analysis',
+        path: 'verified-analysis.json',
+        method: 'planners-quali-box/v4',
+        artifacts: analysisArtifacts,
+        derived_from_sources: derivedIds,
+      },
+      meta: { kind: 'document', role: 'Q2 NPS 定性验证分析' },
+    }),
+  );
 
   return { runDir, codedPath, siPath, manifestPath };
 }
@@ -688,15 +695,15 @@ test('Slice 4A: --from-quali-analysis preserves ALL numeric & attribute columns 
     assert.equal(r2.tier, 'Standard');
     assert.equal(r2.legacy_tag, 'from-extra-2');
 
-    // Resulting source-index.json MUST be source-index/3.0.0 and valid under fact-check
+    // Resulting source-index.json MUST be source-index/4.0.0 and valid under fact-check
     const siDoc = JSON.parse(fs.readFileSync(path.join(quantiDir, 'source-index.json'), 'utf8'));
-    assert.equal(siDoc.contract_version, 'source-index/3.0.0');
+    assert.equal(siDoc.contract_version, 'source-index/4.0.0');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test('Slice 4B: 3.0.0 weakest-link ceiling blocks source + unverified_summary laundering, Quick fallback defaults to source, and quali-evidence allows source/verified_derived while rejecting unverified_summary', async () => {
+test('Slice 4B: 4.0.0 weakest-link ceiling blocks source + unverified_summary laundering, Quick fallback defaults to source, and quali-evidence allows source/verified_derived while rejecting unverified_summary & retired legacy ledgers', async () => {
   const { resolveQualiEvidenceRefs } = await import('./lib/quali-evidence.mjs');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-v3-lineage-'));
   try {
@@ -783,13 +790,13 @@ test('Slice 4B: 3.0.0 weakest-link ceiling blocks source + unverified_summary la
     assert.equal(qReport.handoff?.registered, true);
     assert.equal(qReport.handoff?.provenance, 'verified_derived');
     const qSi = JSON.parse(fs.readFileSync(path.join(quickDir, 'source-index.json'), 'utf8'));
-    assert.equal(qSi.contract_version, 'source-index/3.0.0');
+    assert.equal(qSi.contract_version, 'source-index/4.0.0');
     const rawSrc = qSi.sources.find((s) => s.audit_layer?.mode === 'source_file');
     const vaSrc = qSi.sources.find((s) => s.audit_layer?.mode === 'verified_analysis');
     assert.equal(rawSrc?.provenance, 'source', 'Quick fallback raw source provenance must be "source" (not "secondary")');
     assert.equal(vaSrc?.provenance, 'verified_derived', 'Quick registered verified_analysis must be "verified_derived"');
 
-    // 4. Read-compat for legacy source-index/2.1.0 in quali-evidence.mjs (primary -> source/verified_derived, summary -> rejected!)
+    // 4. Legacy source-index/2.1.0 is strictly retired in v4.0 (quali-evidence.mjs rejects non-4.0.0 ledgers)
     const legacyDir = path.join(tmp, 'legacy-210');
     const legacyUpDir = path.join(legacyDir, 'up');
     fs.mkdirSync(legacyUpDir, { recursive: true });
@@ -797,8 +804,8 @@ test('Slice 4B: 3.0.0 weakest-link ceiling blocks source + unverified_summary la
       contract_version: 'source-index/2.1.0',
       source_root: '.',
       sources: [
-        { source_id: 'old-pri', origin: { path: 'a.csv', sha256: null }, kind: 'corpus', provenance: 'primary', coverage: { status: 'full' } },
-        { source_id: 'old-sum', origin: { path: 'b.csv', sha256: null }, kind: 'corpus', provenance: 'summary', coverage: { status: 'full' } },
+        { source_id: 'old-pri', origin: { path: 'a.csv', sha256: null }, provenance: 'primary', coverage: { status: 'full' } },
+        { source_id: 'old-sum', origin: { path: 'b.csv', sha256: null }, provenance: 'summary', coverage: { status: 'full' } },
       ],
     }, null, 2));
     fs.writeFileSync(path.join(legacyDir, 'evidence-index.json'), JSON.stringify({
@@ -814,22 +821,21 @@ test('Slice 4B: 3.0.0 weakest-link ceiling blocks source + unverified_summary la
       sources: [{
         source_id: 'quali-legacy',
         origin: { path: 'r.md', sha256: null },
-        kind: 'document',
         provenance: 'primary',
         coverage: { status: 'full' },
         audit_layer: {
           mode: 'verified_analysis',
           upstream_source_index: 'up/source-index.json',
-          analysis_artifacts: [{ role: 'evidence_index', path: 'evidence-index.json' }],
+          artifacts: [{ role: 'evidence_index', path: 'evidence-index.json' }],
           derived_from_sources: ['old-pri'],
         },
       }],
     }, null, 2));
-    const legOk = resolveQualiEvidenceRefs(legacyDir, { facts: [{ fact_id: 'f1', evidence_refs: ['ev-old-pri'] }], sections: [] });
-    assert.equal(legOk.summaryViolations.length, 0, 'legacy 2.1.0 primary evidence must remain read-compatible');
-    assert.equal(legOk.resolved.size, 1);
+    const legPri = resolveQualiEvidenceRefs(legacyDir, { facts: [{ fact_id: 'f1', evidence_refs: ['ev-old-pri'] }], sections: [] });
+    assert.equal(legPri.resolved.size, 0, 'retired 2.1.0 primary evidence MUST NOT resolve under source-index/4.0.0');
+    assert.equal(legPri.summaryViolations.length, 1);
     const legBad = resolveQualiEvidenceRefs(legacyDir, { facts: [{ fact_id: 'f1', evidence_refs: ['ev-old-sum'] }], sections: [] });
-    assert.equal(legBad.summaryViolations.length, 1, 'legacy 2.1.0 summary evidence MUST still be rejected');
+    assert.equal(legBad.summaryViolations.length, 1, 'retired 2.1.0 summary evidence MUST be rejected');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -877,10 +883,10 @@ test('Slice 5: cross-box evidence_role reconciliation (accepts all Quali roles, 
     const upDir = path.join(tmp, 'up');
     fs.mkdirSync(upDir, { recursive: true });
     fs.writeFileSync(path.join(upDir, 'source-index.json'), JSON.stringify({
-      contract_version: 'source-index/3.0.0',
+      contract_version: 'source-index/4.0.0',
       source_root: '.',
       sources: [
-        { source_id: 'raw-1', origin: { path: 'a.csv', sha256: null }, kind: 'corpus', provenance: 'source', coverage: { status: 'full' } },
+        { source_id: 'raw-1', origin: { path: 'a.csv', sha256: null }, provenance: 'source', coverage: { status: 'full' }, meta: { kind: 'corpus' } },
       ],
     }, null, 2));
     fs.writeFileSync(path.join(tmp, 'evidence-index.json'), JSON.stringify({
@@ -893,20 +899,20 @@ test('Slice 5: cross-box evidence_role reconciliation (accepts all Quali roles, 
       ],
     }, null, 2));
     fs.writeFileSync(path.join(tmp, 'source-index.json'), JSON.stringify({
-      contract_version: 'source-index/3.0.0',
+      contract_version: 'source-index/4.0.0',
       source_root: '.',
       sources: [{
         source_id: 'quali-handoff',
         origin: { path: 'r.md', sha256: null },
-        kind: 'document',
         provenance: 'verified_derived',
         coverage: { status: 'full' },
         audit_layer: {
           mode: 'verified_analysis',
           upstream_source_index: 'up/source-index.json',
-          analysis_artifacts: [{ role: 'evidence_index', path: 'evidence-index.json' }],
+          artifacts: [{ role: 'evidence_index', path: 'evidence-index.json' }],
           derived_from_sources: ['raw-1'],
         },
+        meta: { kind: 'document' },
       }],
     }, null, 2));
 
@@ -1022,7 +1028,7 @@ test('Slice 6 (Wave 1 T-01): check verifies repaired_from E2E integrity and bloc
     const siCleanDoc = JSON.parse(siCleanText);
     const repSrcEntry = siCleanDoc.sources.find((s) => s.source_id === 'src-dirty-channels');
     assert.equal(repSrcEntry?.audit_layer?.anchor_marks, null, 'repaired_from MUST NOT cram JSON into anchor_marks');
-    assert.ok(Array.isArray(repSrcEntry?.audit_layer?.analysis_artifacts) && repSrcEntry.audit_layer.analysis_artifacts.length === 3);
+    assert.ok(Array.isArray(repSrcEntry?.audit_layer?.artifacts) && repSrcEntry.audit_layer.artifacts.length === 3);
     const restoreAll = () => {
       fs.writeFileSync(dirtyRaw, dirtyRawOrig, 'utf8');
       fs.writeFileSync(repairedCsv, repairedCsvOrig, 'utf8');
@@ -1090,20 +1096,19 @@ test('Slice 6 (Wave 1 T-01): check verifies repaired_from E2E integrity and bloc
       tamperedSi.sources.push({
         source_id: `dirty-raw-${badStatus}`,
         origin: { path: sEntry.origin.path, sha256: null },
-        kind: 'workbook',
         provenance: 'source',
         coverage: {
           status: badStatus,
           read_scope: null,
           reason: '误把脏原件标为跳过',
           impact_if_incomplete: '原件回源被阻断',
-          counts: null,
         },
         audit_layer: { mode: 'source_file', path: null, sha256: null, derived_from_sha256: null, snapshot_sha256: null, method: null, anchor_marks: null },
+        meta: { kind: 'workbook' },
       });
       tamperedSi.index_sha256 = null;
       fs.writeFileSync(siPath, JSON.stringify(tamperedSi, null, 2), 'utf8');
-      const st = await invokeFactCheck(['ledger', 'stamp', siPath, '--strict-files']);
+      const st = await invokeFactCheck(['ledger', 'validate', siPath, '--stamp', '--strict-files']);
       assert.equal(st.status, 0, `stamp failed in negative setup (${badStatus}): ${st.stdout}\n${st.stderr}`);
 
       const rExcl = await runQuanti(['check', runDir, '--stage', 'preflight', '--json'], { cwd: tmp });
@@ -1127,11 +1132,10 @@ test('Slice 6 (Wave 1 T-01): check verifies repaired_from E2E integrity and bloc
         read_scope: null,
         reason: '误排除',
         impact_if_incomplete: '原件被排除',
-        counts: null,
       };
       tamperedSi.index_sha256 = null;
       fs.writeFileSync(siPath, JSON.stringify(tamperedSi, null, 2), 'utf8');
-      const st = await invokeFactCheck(['ledger', 'stamp', siPath, '--strict-files']);
+      const st = await invokeFactCheck(['ledger', 'validate', siPath, '--stamp', '--strict-files']);
       assert.equal(st.status, 0, `stamp failed in direct excluded setup: ${st.stdout}\n${st.stderr}`);
 
       const rDirectExcl = await runQuanti(['check', runDir, '--stage', 'preflight', '--json'], { cwd: tmp });

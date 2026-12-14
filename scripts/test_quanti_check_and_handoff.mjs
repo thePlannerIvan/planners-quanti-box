@@ -1711,7 +1711,7 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
     const vaManifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
     assert.equal(vaManifest.contract_version, 'verified-analysis/1.0.0');
     assert.equal(vaManifest.report_path, 'analysis-report.md');
-    const artPaths = vaManifest.analysis_artifacts.map((a) => (typeof a === 'string' ? a : a.path));
+    const artPaths = vaManifest.artifacts.map((a) => (typeof a === 'string' ? a : a.path));
     assert.ok(artPaths.includes('analysis-results.json'));
     assert.ok(artPaths.includes('analysis-report.md'));
 
@@ -2037,7 +2037,7 @@ test('Slice 2F: renaming plan.context_id (even after cleaning old report/manifes
     selfEntry.audit_layer.sha256 = null;
     siDoc1.sources.push(selfEntry);
     fs.writeFileSync(siPath, `${JSON.stringify(siDoc1, null, 2)}\n`, 'utf8');
-    assert.equal((await invokeFactCheck(['ledger', 'stamp', siPath, '--strict-files'])).status, 0);
+    assert.equal((await invokeFactCheck(['ledger', 'validate', siPath, '--stamp', '--strict-files'])).status, 0);
 
     // Rename context_id -> ctx-v2 and remove stale rendered outputs before design/preflight re-checks
     fs.rmSync(path.join(runDir, 'analysis-report.md'), { force: true });
@@ -2235,6 +2235,155 @@ test('Slice 2G: IV first-stage relevance (p < 0.05 or F >= 10) vs SRM/balance (p
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('Slice 2H (v4.0): verified quantitative outputs explicitly materialize derived ratio/rate scalars and block bare numerator/denominator entries so fact-check surface matches cleanly with zero special-casing', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-slice2h-ratio-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  // 1. coded_corpus_quant.py explicitly materializes percentage (including 100% edge case) alongside value
+  const codedCsv = path.join(tmp, 'coded.csv');
+  fs.writeFileSync(codedCsv, [
+    'record_id,primary_code,code__alpha,code__beta',
+    'r1,主题甲,1,1',
+    'r2,主题甲,1,0',
+    'r3,主题甲,1,1',
+    'r4,主题乙,1,0',
+    'r5,主题乙,1,0',
+    'r6,主题甲,1,1',
+    'r7,主题甲,1,0',
+    'r8,主题乙,1,0',
+  ].join('\n') + '\n', 'utf8');
+  const codedRun = path.join(tmp, 'coded-run');
+  fs.mkdirSync(codedRun, { recursive: true });
+  assert.equal((await runQuanti(['inspect', codedCsv, '--output', path.join(codedRun, 'data-profile.json')])).status, 0);
+  assert.equal((await runQuanti(['normalize', codedCsv, '--output', codedRun, '--provenance', 'source'])).status, 0);
+  const codedPlan = makePlan({ tier: 'standard', context_id: 'coded-ratio-mat' });
+  codedPlan.metric_contracts.push({
+    contract_id: 'coded-prevalence',
+    observation_unit: '编码记录',
+    definition: '各主题占比',
+    denominator: '总编码记录数',
+    allowed_uses: ['主题占比对比'],
+    forbidden_uses: ['因果推断'],
+  });
+  fs.writeFileSync(path.join(codedRun, 'plan.json'), JSON.stringify(codedPlan, null, 2));
+  const templatePath = path.join(ROOT, 'references', 'stats-templates', 'coded_corpus_quant.py');
+  const compTpl = await runQuanti([
+    'compute',
+    '--script', templatePath,
+    '--run-dir', codedRun,
+    '--',
+    '--contract-id', 'coded-prevalence',
+  ]);
+  assert.equal(compTpl.status, 0, `coded_corpus_quant compute failed:\n${compTpl.stderr}\n${compTpl.stdout}`);
+  const codedResDoc = JSON.parse(fs.readFileSync(path.join(codedRun, 'analysis-results.json'), 'utf8'));
+  const primarySeries = codedResDoc.results['primary-code-series']?.value ?? [];
+  const themeA = primarySeries.find((x) => x.label === '主题甲');
+  assert.equal(themeA?.value, 0.625);
+  assert.equal(themeA?.percentage, 62.5, 'primary-code-series MUST explicitly materialize percentage scalar');
+  const mlSeries = codedResDoc.results['multilabel-theme-series']?.value ?? [];
+  const mlAlpha = mlSeries.find((x) => x.label === 'alpha');
+  assert.equal(mlAlpha?.value, 1);
+  assert.equal(mlAlpha?.percentage, 100, 'multilabel-theme-series MUST materialize percentage=100 for 100% coverage');
+
+  // Verify downstream fact-check surface matches 62.5%, 37.5%, AND 100% from analysis-results.json alone (zero box-internal special-casing!)
+  const surfRun = path.join(tmp, 'surf-only');
+  fs.mkdirSync(surfRun, { recursive: true });
+  fs.copyFileSync(path.join(codedRun, 'analysis-results.json'), path.join(surfRun, 'analysis-results.json'));
+  fs.writeFileSync(path.join(surfRun, 'stub-report.md'), '# Stub Report\n\n仅占位正文不含百分比。\n', 'utf8');
+  fs.writeFileSync(path.join(surfRun, 'raw.csv'), 'a\n1\n', 'utf8');
+  const surfSi = path.join(surfRun, 'source-index.json');
+  assert.equal((await invokeFactCheck(['ledger', 'init', surfSi, '--source-root', '.'])).status, 0);
+  assert.equal((await invokeFactCheck(['ledger', 'register', surfSi, '--id', 'raw-src', '--path', 'raw.csv', '--provenance', 'source', '--stamp', '--strict-files'])).status, 0);
+  fs.writeFileSync(path.join(surfRun, 'verified-analysis.json'), JSON.stringify({
+    contract_version: 'verified-analysis/1.0.0',
+    source_id: 'va-coded-ratios',
+    report_path: 'stub-report.md',
+    source_index: 'source-index.json',
+    derived_from_sources: ['raw-src'],
+    artifacts: [
+      { role: 'analysis_results', path: 'analysis-results.json' },
+      { role: 'report_markdown', path: 'stub-report.md' },
+    ],
+  }, null, 2));
+  assert.equal((await invokeFactCheck(['ledger', 'register', surfSi, '--json-stdin', '--stamp', '--strict-files'], {
+    stdin: JSON.stringify({
+      source_id: 'va-coded-ratios',
+      origin: { path: 'stub-report.md' },
+      provenance: 'verified_derived',
+      coverage: { status: 'full', read_scope: null, reason: null, impact_if_incomplete: null },
+      audit_layer: {
+        mode: 'verified_analysis',
+        path: 'verified-analysis.json',
+        method: 'planners-quanti-box/v4',
+        artifacts: [
+          { role: 'analysis_results', path: 'analysis-results.json' },
+          { role: 'report_markdown', path: 'stub-report.md' },
+        ],
+        derived_from_sources: ['raw-src'],
+      },
+    }),
+  })).status, 0);
+  const draftMd = path.join(surfRun, 'draft.md');
+  fs.writeFileSync(draftMd, '# 摘要\n\n主题甲占比 62.5%，主题乙占比 37.5%，全量标签 alpha 覆盖率达 100%。\n', 'utf8');
+  const surfCheck = await invokeFactCheck(['surface', draftMd, '--source-index', surfSi]);
+  assert.equal(surfCheck.status, 0, `fact-check surface failed: ${surfCheck.stderr}`);
+  assert.deepEqual(
+    JSON.parse(surfCheck.stdout).unmatched_in_sources,
+    [],
+    `materialized ratio/percentage scalars (62.5%, 37.5%, 100%) MUST match cleanly in fact-check surface with zero orphans`,
+  );
+
+  // 2. Bare { numerator, denominator } series entry WITHOUT materialized scalar MUST be rejected by compute AND check
+  const bareDir = path.join(tmp, 'bare-ratio');
+  fs.mkdirSync(path.join(bareDir, 'work'), { recursive: true });
+  const bareCsv = path.join(tmp, 'bare.csv');
+  fs.writeFileSync(bareCsv, 'id,val\n1,10\n2,20\n', 'utf8');
+  assert.equal((await runQuanti(['inspect', bareCsv, '--output', path.join(bareDir, 'data-profile.json')])).status, 0);
+  const bareProf = JSON.parse(fs.readFileSync(path.join(bareDir, 'data-profile.json'), 'utf8'));
+  const barePlan = makePlan({ tier: 'quick', context_id: 'bare-ratio-test' });
+  fs.writeFileSync(path.join(bareDir, 'plan.json'), JSON.stringify(barePlan, null, 2));
+  const bareScript = path.join(bareDir, 'work', 'bare.mjs');
+  fs.writeFileSync(bareScript, `
+import fs from 'node:fs';
+fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
+  schema_version: '3.1',
+  input: { transformation_version: 'bare-v1' },
+  results: {
+    'channel-notes-series': {
+      contract_id: 'channel-note-count',
+      kind: 'series',
+      value: [{ label: 'A', numerator: 78, denominator: 120 }],
+    },
+  },
+}));
+`, 'utf8');
+  const bareComp = await runQuanti(['compute', '--script', bareScript, '--run-dir', bareDir]);
+  assert.notEqual(bareComp.status, 0, 'quanti compute MUST reject bare { numerator, denominator } without materialized scalar');
+  assert.match(bareComp.stderr + bareComp.stdout, /numerator|denominator|物化/);
+
+  // Hand-written analysis-results.json with bare { numerator, denominator } is also blocked by check --stage preflight
+  const barePlanSha = sha256(fs.readFileSync(path.join(bareDir, 'plan.json'), 'utf8'));
+  fs.writeFileSync(path.join(bareDir, 'analysis-results.json'), JSON.stringify({
+    schema_version: '3.1',
+    input: { data_snapshot_sha256: bareProf.snapshot.sha256, plan_sha256: barePlanSha, dataset_manifest_sha256: null, transformation_version: 'manual' },
+    results: {
+      ...makeResults(bareProf.snapshot.sha256, barePlanSha).results,
+      'bare-ratio-series': {
+        contract_id: 'channel-note-count',
+        kind: 'series',
+        value: [{ label: 'A', numerator: 78, denominator: 120 }],
+      },
+    },
+  }, null, 2));
+  fs.writeFileSync(path.join(bareDir, 'report-spec.json'), JSON.stringify(makeReportSpec({ tier: 'quick', context_id: 'bare-ratio-test' }), null, 2));
+  const bareChk = await runQuanti(['check', bareDir, '--stage', 'preflight', '--json']);
+  assert.equal(bareChk.status, 1, 'quanti check MUST block bare { numerator, denominator } without materialized scalar');
+  assert.ok(
+    JSON.parse(bareChk.stdout).errors.some((e) => e.code === 'unmaterialized_ratio_result'),
+    `expected unmaterialized_ratio_result error, got ${bareChk.stdout}`,
+  );
 });
 
 

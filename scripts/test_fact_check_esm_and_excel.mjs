@@ -98,8 +98,8 @@ test('quanti-box normalize produces identical manifest and source-index under ES
   const esm = await runNormalize(false);
   const cli = await runNormalize(true);
   assert.equal(esm.payload.registered_sources, cli.payload.registered_sources);
-  assert.equal(esm.si.contract_version, 'source-index/3.0.0');
-  assert.equal(cli.si.contract_version, 'source-index/3.0.0');
+  assert.equal(esm.si.contract_version, 'source-index/4.0.0');
+  assert.equal(cli.si.contract_version, 'source-index/4.0.0');
   assert.equal(esm.si.sources[0].origin.sha256, cli.si.sources[0].origin.sha256);
   assert.equal(esm.manifest.tables[0].row_count, cli.manifest.tables[0].row_count);
 });
@@ -360,7 +360,7 @@ test('quanti-box charts.mjs caches Intl.NumberFormat instances and renders heatm
   assert.ok(smSvg.includes('<svg') && smSvg.includes('polyline'));
 });
 
-test('quanti-box normalize registers repaired_from analysis_artifacts natively in a single atomic register-batch call without post-batch re-stamp backdoor', async () => {
+test('quanti-box normalize registers repaired_from audit_layer.artifacts natively in a single atomic ledger register --json-stdin call without post-batch re-stamp backdoor', async () => {
   const { getFactCheckStats, invokeFactCheck, resetFactCheckStats } = await import('./lib/fact-check-client.mjs');
   const tmp = makeTempDir('quanti-repaired-native-');
   const origForce = process.env.PLANNERS_FORCE_CLI;
@@ -407,19 +407,21 @@ test('quanti-box normalize registers repaired_from analysis_artifacts natively i
     assert.deepEqual(
       stats,
       { esm: 2, cli: 0 },
-      `repaired_from normalize must invoke fact-check exactly twice (init + atomic register-batch --stamp) with zero post-batch overwrite/re-stamp, got ${JSON.stringify(stats)}`,
+      `repaired_from normalize must invoke fact-check exactly twice (init + atomic register --json-stdin --stamp) with zero post-batch overwrite/re-stamp, got ${JSON.stringify(stats)}`,
     );
 
     const valClean = await invokeFactCheck(['ledger', 'validate', siPath, '--strict-files']);
     assert.equal(valClean.status, 0, `fact-check validate failed on native repaired_from entry: ${valClean.stdout}`);
 
     const siDoc = JSON.parse(fs.readFileSync(siPath, 'utf8'));
-    assert.equal(siDoc.sources[0].audit_layer.analysis_artifacts.length, 3);
+    assert.equal(siDoc.contract_version, 'source-index/4.0.0');
+    assert.equal(siDoc.sources[0].audit_layer.artifacts.length, 3);
+    assert.equal(siDoc.sources[0].audit_layer.artifacts.find((a) => a.role === 'repair_log')?.non_empty, true);
 
     fs.appendFileSync(logPath, '\n- tampered\n', 'utf8');
     const valTampered = await invokeFactCheck(['ledger', 'validate', siPath, '--strict-files']);
     assert.notEqual(valTampered.status, 0, 'fact-check validate --strict-files must reject tampered repair-log.md');
-    assert.ok(valTampered.json?.errors?.some((e) => e.code === 'repaired_log_hash_mismatch'));
+    assert.ok(valTampered.json?.errors?.some((e) => e.code === 'artifact_hash_mismatch'));
   } finally {
     if (origForce === undefined) delete process.env.PLANNERS_FORCE_CLI;
     else process.env.PLANNERS_FORCE_CLI = origForce;

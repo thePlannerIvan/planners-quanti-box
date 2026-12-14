@@ -72,6 +72,35 @@ function findForbiddenSeriesKeys(value, at = 'value', out = []) {
   return out;
 }
 
+const MATERIALIZED_RATIO_KEYS = [
+  'value', 'ratio', 'rate', 'percentage', 'pct', 'proportion', 'share', 'ratio_of_sums', 'mid',
+];
+
+export function findUnmaterializedRatioEntries(value, at = 'value', out = []) {
+  if (Array.isArray(value)) {
+    value.forEach((v, i) => findUnmaterializedRatioEntries(v, `${at}[${i}]`, out));
+    return out;
+  }
+  if (value && typeof value === 'object') {
+    const hasNum = typeof value.numerator === 'number' && Number.isFinite(value.numerator);
+    const hasDen = typeof value.denominator === 'number' && Number.isFinite(value.denominator) && value.denominator !== 0;
+    if (hasNum && hasDen) {
+      const hasMaterialized = MATERIALIZED_RATIO_KEYS.some(
+        (k) => typeof value[k] === 'number' && Number.isFinite(value[k]),
+      );
+      if (!hasMaterialized) {
+        out.push(`${at} (numerator=${value.numerator}, denominator=${value.denominator})`);
+      }
+    }
+    for (const [k, v] of Object.entries(value)) {
+      if (v && typeof v === 'object') {
+        findUnmaterializedRatioEntries(v, `${at}.${k}`, out);
+      }
+    }
+  }
+  return out;
+}
+
 function validateResultsGuardrails(doc) {
   const errors = [];
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
@@ -86,6 +115,10 @@ function validateResultsGuardrails(doc) {
         const badKeys = findForbiddenSeriesKeys(entry.value, `results.${id}.value`);
         for (const bk of badKeys) {
           errors.push(`series 序列点禁止附带标量覆盖绑定：${bk}`);
+        }
+        const unmat = findUnmaterializedRatioEntries(entry.value, `results.${id}.value`);
+        for (const item of unmat) {
+          errors.push(`比值条目缺少显式物化的标量比值/百分比字段（如 value / ratio / percentage，下游 fact-check surface 不再对 numerator/denominator 做特判）：${item}`);
         }
       }
     }

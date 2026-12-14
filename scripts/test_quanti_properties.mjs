@@ -542,19 +542,20 @@ test('Class 14: raw_meta coded-corpus handoff invariance (random numeric/string 
     const initRes = await invokeFactCheck(['ledger', 'init', siPath, '--source-root', '..']);
     assert.equal(initRes.status, 0, initRes.stderr);
     const batchRes = await invokeFactCheck(
-      ['ledger', 'register-batch', siPath, '--stamp', '--strict-files'],
+      ['ledger', 'register', siPath, '--json-stdin', '--stamp', '--strict-files'],
       {
         stdin: JSON.stringify([{
           source_id: 'ds1',
-          path: 'raw/ds1.csv',
-          kind: 'corpus',
-          role: '原始输入',
+          origin: { path: 'raw/ds1.csv' },
           provenance: 'source',
-          coverage: 'full',
-          mode: 'normalized_corpus',
-          audit_path: 'normalized-corpus.jsonl',
-          audit_method: 'planners-quali-box/ingest',
-          snapshot_sha256: 'd'.repeat(64),
+          coverage: { status: 'full', read_scope: null, reason: null, impact_if_incomplete: null },
+          audit_layer: {
+            mode: 'normalized_corpus',
+            path: 'normalized-corpus.jsonl',
+            method: 'planners-quali-box/ingest',
+            snapshot_sha256: 'd'.repeat(64),
+          },
+          meta: { kind: 'corpus', role: '原始输入' },
         }]),
       },
     );
@@ -571,26 +572,31 @@ test('Class 14: raw_meta coded-corpus handoff invariance (random numeric/string 
       report_path: 'report.md',
       kind: 'document',
       role: '定性编码交接',
-      method: 'planners-quali-box/v2',
+      method: 'planners-quali-box/v4',
       source_index: 'source-index.json',
       derived_from_sources: ['ds1'],
-      analysis_artifacts: analysisArtifacts,
+      artifacts: analysisArtifacts,
     }, null, 2), 'utf8');
 
-    const regVa = await invokeFactCheck([
-      'ledger', 'register', siPath,
-      '--id', 'quali-handoff',
-      '--path', 'quali-run/report.md',
-      '--kind', 'document',
-      '--role', '定性编码交接',
-      '--provenance', 'verified_derived',
-      '--mode', 'verified_analysis',
-      '--audit-path', 'verified-analysis.json',
-      '--audit-method', 'planners-quali-box/v2',
-      '--analysis-artifacts', JSON.stringify(analysisArtifacts),
-      '--derived-from-sources', JSON.stringify(['ds1']),
-      '--stamp', '--strict-files',
-    ]);
+    const regVa = await invokeFactCheck(
+      ['ledger', 'register', siPath, '--json-stdin', '--stamp', '--strict-files'],
+      {
+        stdin: JSON.stringify({
+          source_id: 'quali-handoff',
+          origin: { path: 'quali-run/report.md' },
+          provenance: 'verified_derived',
+          coverage: { status: 'full', read_scope: null, reason: null, impact_if_incomplete: null },
+          audit_layer: {
+            mode: 'verified_analysis',
+            path: 'verified-analysis.json',
+            method: 'planners-quali-box/v4',
+            artifacts: analysisArtifacts,
+            derived_from_sources: ['ds1'],
+          },
+          meta: { kind: 'document', role: '定性编码交接' },
+        }),
+      },
+    );
     assert.equal(regVa.status, 0, regVa.stderr);
 
     const res = await runQuanti([

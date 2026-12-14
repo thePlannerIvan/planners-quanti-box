@@ -3,7 +3,7 @@
  *
  * 硬拦截项（design / preflight / final）：
  * 1. 未获显式探索性分叉批准的 fatal 证据可用性熔断绕过；
- * 2. source-index/3.0.0 合法性校验（读兼容 2.1.0）与禁止 provenance="unverified_summary" 活跃来源进入正式分析；
+ * 2. source-index/4.0.0 合法性校验与禁止 provenance="unverified_summary" 活跃来源进入正式分析；
  * 3. series 序列点禁止标量 metric 覆盖（QT10）与指标口径契约/结果绑定混淆拦截；
  * 4. 正文未绑定裸数字扫描（facts / judgments / hero / sections / KPI，豁免日期年份序号与 {{metric:*}}）；
  * 5. planned_views[] 闭环（keep 视图必须成图或写明 omission_reason，禁止渲染 rejected 视图）；
@@ -17,11 +17,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cliFail, parseStrictArgs, strFlag } from './cli-args.mjs';
 import { evaluateClassificationAuditFile } from './classification-audit.mjs';
-import { verifyComputationTrace } from './compute-core.mjs';
+import { findUnmaterializedRatioEntries, verifyComputationTrace } from './compute-core.mjs';
 import { invokeFactCheck, resolveFactCheckCli } from './fact-check-client.mjs';
 import { isSubpath, resolveCanonicalPath, toPosix } from './io-utils.mjs';
 import { sha256 } from './json-hash.mjs';
-import { computeProvenanceCeiling, normalizeProvenance } from './provenance.mjs';
+import { CURRENT_SOURCE_INDEX_VERSION, computeProvenanceCeiling, normalizeProvenance } from './provenance.mjs';
 import { extractChartValues, FORBIDDEN_POINT_KEYS } from './charts.mjs';
 import { checkJudgmentTitleConsistency } from './judgment-consistency.mjs';
 import { compileReportArtifacts, formatReadingGuide } from './render-core.mjs';
@@ -56,8 +56,9 @@ const STALE_SELF_HANDOFF_CODES = new Set([
   'origin_hash_mismatch',
   'origin_bytes_mismatch',
   'origin_file_absent',
-  'verified_analysis_artifact_hash_mismatch',
-  'verified_analysis_artifact_missing',
+  'artifact_hash_mismatch',
+  'artifact_missing',
+  'artifact_empty',
   'audit_layer_hash_mismatch',
   'audit_layer_missing',
 ]);
@@ -173,7 +174,7 @@ function validateRepairedLineage(runDir, siDoc, siPath, manifest, record) {
         fail('repaired_origin_missing', 'repaired_from source registered in source-index.json', `dataset-manifest.json 中声明了 repaired_from 的来源 ${sourceId} 未在 source-index.json 中登记`);
         continue;
       }
-      const artifacts = Array.isArray(siEntry.audit_layer?.analysis_artifacts) ? siEntry.audit_layer.analysis_artifacts : [];
+      const artifacts = Array.isArray(siEntry.audit_layer?.artifacts) ? siEntry.audit_layer.artifacts : [];
       const byRole = new Map(artifacts.filter((a) => a && typeof a === 'object').map((a) => [a.role, a]));
       const mismatches = [];
       if (siEntry.origin?.sha256 && siEntry.origin.sha256 !== mfRf.sha256) mismatches.push('raw_sha256');
@@ -521,27 +522,30 @@ async function validateSourceIndex(runDir, manifest, plan, options, record, warn
 
     if (realErrors && realErrors.length === 0 && (valReport?.errors?.length ?? 0) > 0) {
       warnings?.push('source-index.json 中旧自登记 verified_analysis 的报告哈希因重编译已过期；待全量门禁通过后将自动刷新并重新盖章');
-      record('source_index_valid', 'source-index.json conforms to source-index/3.0.0', true, 'upstream sources intact; self verified_analysis pending refresh');
+      record('source_index_valid', 'source-index.json conforms to source-index/4.0.0', true, 'upstream sources intact; self verified_analysis pending refresh');
     } else {
       const detail = realErrors
         ? realErrors.map((e) => `[${e.code}] ${e.message}`).join('；')
         : (valProc.stderr || valProc.stdout || `exit ${valProc.status}`).trim();
-      record('source_index_invalid', 'source-index.json conforms to source-index/3.0.0', false, detail);
+      record('source_index_invalid', 'source-index.json conforms to source-index/4.0.0', false, detail);
       validateRepairedLineage(runDir, siDoc, siPath, manifest, record);
       return null;
     }
   } else {
-    record('source_index_valid', 'source-index.json conforms to source-index/3.0.0', true);
+    record('source_index_valid', 'source-index.json conforms to source-index/4.0.0', true);
   }
 
-  // Gate 2b: Hard-block any active provenance="unverified_summary" (or legacy "summary" / upstream_provenance) source!
+  // Gate 2b: Hard-block any active provenance="unverified_summary" source!
+  const siContractVersion = siDoc.contract_version ?? CURRENT_SOURCE_INDEX_VERSION;
   const activeSummarySources = (siDoc.sources || []).filter((s) => {
     if (isSkippedCoverage(s.coverage?.status)) return false;
-    if (normalizeProvenance(s.provenance, { isVerifiedAnalysis: s.audit_layer?.mode === 'verified_analysis' }).value === 'unverified_summary') {
+    if (normalizeProvenance(s.provenance, { contractVersion: siContractVersion }).value === 'unverified_summary') {
       return true;
     }
     if (Array.isArray(s.audit_layer?.upstream_provenance)) {
-      return s.audit_layer.upstream_provenance.some((up) => normalizeProvenance(up).value === 'unverified_summary');
+      return s.audit_layer.upstream_provenance.some(
+        (up) => normalizeProvenance(up, { contractVersion: siContractVersion }).value === 'unverified_summary',
+      );
     }
     return false;
   });
@@ -773,19 +777,28 @@ async function ensureQuickSourceIndex(runDir, profile, plan, quickProvenance, fa
 
   const batchItems = absFiles.map((absFile) => ({
     source_id: slugifySourceId(absFile),
-    path: toPosix(path.relative(runDir, absFile)),
-    kind: 'workbook',
-    role: `${path.basename(absFile, path.extname(absFile))}（Quick 档直连原始输入）`,
+    origin: { path: toPosix(path.relative(runDir, absFile)) },
     provenance,
-    mode: 'source_file',
-    coverage: 'full',
-    conflicts: [],
-    notes: '由 quanti.mjs check --register-handoff 为 Quick 档自动补齐最小来源台账',
+    coverage: {
+      status: 'full',
+      read_scope: null,
+      reason: null,
+      impact_if_incomplete: null,
+    },
+    audit_layer: {
+      mode: 'source_file',
+    },
+    meta: {
+      kind: 'workbook',
+      role: `${path.basename(absFile, path.extname(absFile))}（Quick 档直连原始输入）`,
+      conflicts: [],
+      notes: '由 quanti.mjs check --register-handoff 为 Quick 档自动补齐最小来源台账',
+    },
   }));
 
   const regRes = await runFactCheckSub(
     factCheckCli,
-    ['ledger', 'register-batch', siPath, '--stamp', '--strict-files'],
+    ['ledger', 'register', siPath, '--json-stdin', '--stamp', '--strict-files'],
     JSON.stringify(batchItems),
   );
   if (regRes.status !== 0) {
@@ -919,7 +932,7 @@ async function registerVerifiedAnalysisHandoff(runDir, { profile, plan, spec, re
     },
     ...(datasetArtifact ? [datasetArtifact] : []),
   ];
-  // Project strictly to source-index/3.0.0 schema keys (additionalProperties: false)
+  // Project strictly to source-index/4.0.0 schema keys (additionalProperties: false)
   const ledgerArtifacts = analysisArtifacts.map(({ role, path: relPath, sha256: fileSha }) => ({
     role,
     path: relPath,
@@ -933,31 +946,45 @@ async function registerVerifiedAnalysisHandoff(runDir, { profile, plan, spec, re
     report_path: 'analysis-report.md',
     kind: 'document',
     role: roleLabel,
-    method: 'planners-quanti-box/v3',
+    method: 'planners-quanti-box/v4',
     source_index: 'source-index.json',
     derived_from_sources: derivedFromSources,
-    analysis_artifacts: analysisArtifacts,
+    artifacts: analysisArtifacts,
   };
   fs.writeFileSync(manifestPath, `${JSON.stringify(manifestDoc, null, 2)}\n`, 'utf8');
 
   const sourceRoot = path.resolve(runDir, siDoc.source_root || '.');
   const originRel = toPosix(path.relative(sourceRoot, path.join(runDir, 'analysis-report.md')));
 
-  const regRes = await runFactCheckSub(factCheckCli, [
-    'ledger', 'register', siPath,
-    '--id', verifiedSourceId,
-    '--path', originRel,
-    '--kind', 'document',
-    '--role', roleLabel,
-    '--provenance', inheritedProvenance,
-    '--mode', 'verified_analysis',
-    '--audit-path', 'verified-analysis.json',
-    '--audit-method', 'planners-quanti-box/v3',
-    '--analysis-artifacts', JSON.stringify(ledgerArtifacts),
-    '--derived-from-sources', JSON.stringify(derivedFromSources),
-    ...(staleSelfIds.length > 0 ? ['--replace-ids', JSON.stringify(staleSelfIds)] : []),
-    '--stamp', '--strict-files',
-  ]);
+  const regEntry = {
+    source_id: verifiedSourceId,
+    origin: { path: originRel },
+    provenance: inheritedProvenance,
+    coverage: {
+      status: 'full',
+      read_scope: null,
+      reason: null,
+      impact_if_incomplete: null,
+    },
+    audit_layer: {
+      mode: 'verified_analysis',
+      path: 'verified-analysis.json',
+      method: 'planners-quanti-box/v4',
+      artifacts: ledgerArtifacts,
+      derived_from_sources: derivedFromSources,
+    },
+    meta: {
+      kind: 'document',
+      role: roleLabel,
+    },
+    ...(staleSelfIds.length > 0 ? { replaces: staleSelfIds } : {}),
+  };
+
+  const regRes = await runFactCheckSub(
+    factCheckCli,
+    ['ledger', 'register', siPath, '--json-stdin', '--stamp', '--strict-files'],
+    JSON.stringify(regEntry),
+  );
 
   if (regRes.status !== 0) {
     record(
@@ -985,7 +1012,7 @@ async function registerVerifiedAnalysisHandoff(runDir, { profile, plan, spec, re
     manifest_path: manifestPath,
     source_index_path: siPath,
     derived_from_sources: derivedFromSources,
-    analysis_artifacts: analysisArtifacts.map((a) => a.path),
+    artifacts: analysisArtifacts.map((a) => a.path),
     ...(datasetArtifact ? { analysis_dataset: datasetArtifact } : {}),
     inherited_blind_spots: (siDoc.blind_spots || []).length,
     index_sha256: regJson?.index_sha256 ?? null,
@@ -1132,7 +1159,7 @@ export async function checkRun(runDirInput, options = {}) {
       );
     }
 
-    // Gate 2: source-index/3.0.0 validation & unverified_summary provenance ban
+    // Gate 2: source-index/4.0.0 validation & unverified_summary provenance ban
     await validateSourceIndex(runDir, manifest, plan, options, record, warnings);
 
     // Gate 3 & Gate 7: analysis-results bindings, computation_trace integrity, series metric ban, contract separation
@@ -1232,6 +1259,18 @@ export async function checkRun(runDirInput, options = {}) {
         forbiddenSeriesPoints.length === 0,
         forbiddenSeriesPoints.length
           ? `series 序列点禁止附带标量 metric 覆盖（QT10 缺陷）：${forbiddenSeriesPoints.join(', ')}`
+          : '',
+      );
+
+      const unmaterializedRatios = Object.entries(results.results)
+        .filter(([, r]) => r.kind === 'series')
+        .flatMap(([id, r]) => findUnmaterializedRatioEntries(r.value, `results.${id}.value`));
+      record(
+        'unmaterialized_ratio_result',
+        'ratio entries explicitly materialize scalar ratio/rate/percentage values',
+        unmaterializedRatios.length === 0,
+        unmaterializedRatios.length
+          ? `results 存在仅含 numerator/denominator 但未显式物化标量比值/百分比（value / ratio / percentage）的条目：${unmaterializedRatios.join(', ')}`
           : '',
       );
     }
@@ -1935,7 +1974,7 @@ export async function runCheckCommand(argv) {
   const stage = strFlag(parsed.flags, '--stage') ?? 'auto';
   const quickProvenance = strFlag(parsed.flags, '--provenance');
   if (quickProvenance !== undefined && !VALID_QUICK_PROVENANCES.has(quickProvenance)) {
-    cliFail(`非法 --provenance "${quickProvenance}"；source-index/3.0.0 原始输入允许：source`);
+    cliFail(`非法 --provenance "${quickProvenance}"；source-index/4.0.0 原始输入允许：source`);
   }
 
   const report = await checkRun(runDir, {

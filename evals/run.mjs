@@ -34,7 +34,7 @@ const SUITES = [
   { name: 'report pipeline & offline HTML contract', script: 'scripts/test_report_pipeline.mjs' },
   { name: 'no embedded review bridge or static sign-off form', script: 'scripts/test_no_review_surface.mjs' },
   { name: 'planners-modules read-only adapter', script: 'scripts/lib/planners-modules.test.mjs' },
-  { name: 'quanti hardening (CSV/numeric/TZ/schema/record_id, anti-fake-stamp, HTML SHA-256 gate, raw_meta & 3.0.0)', script: 'scripts/test_quanti_hardening.mjs' },
+  { name: 'quanti hardening (CSV/numeric/TZ/schema/record_id, anti-fake-stamp, HTML SHA-256 gate, raw_meta & 4.0.0)', script: 'scripts/test_quanti_hardening.mjs' },
   { name: 'fact-check ESM/CLI parity, Excel on-demand 1-based header-row & chart perf', script: 'scripts/test_fact_check_esm_and_excel.mjs' },
   { name: 'Python stats templates (_common exact Student-t CDF & constant-column robust VIF)', script: 'scripts/test_stats_templates.py', runner: process.env.QUANTI_PYTHON || 'python3' },
   { name: 'quanti property tests (Classes 10-17: CSV, numeric/TZ, Python t/VIF, assembly/HTML tamper, raw_meta, charts, gates, enriched compute)', script: 'scripts/test_quanti_properties.mjs' },

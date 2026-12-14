@@ -119,8 +119,8 @@ export function loadImportedQualiEvidence(runDir) {
   for (const src of siDoc?.sources ?? []) {
     if (isSkippedCoverage(src?.coverage?.status)) continue;
     if (src?.audit_layer?.mode !== 'verified_analysis') continue;
-    const artifacts = Array.isArray(src.audit_layer.analysis_artifacts)
-      ? src.audit_layer.analysis_artifacts
+    const artifacts = Array.isArray(src.audit_layer.artifacts)
+      ? src.audit_layer.artifacts
       : [];
     const evArtifacts = artifacts
       .map((item) => (typeof item === 'string' ? { path: item, sha256: null, role: null } : item))

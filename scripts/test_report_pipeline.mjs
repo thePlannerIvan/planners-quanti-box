@@ -99,7 +99,7 @@ try {
   fs.copyFileSync(fx('smoke-analysis-results.json'), path.join(runDir, 'analysis-results.json'));
   fs.rmSync(path.join(runDir, 'classification-audit.json'), { force: true });
 
-  // normalize + source-index/3.0.0 + anti-laundering + non-full blind_spots + standard check + verified_analysis
+  // normalize + source-index/4.0.0 + anti-laundering + non-full blind_spots + standard check + verified_analysis
   const normDir = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-norm-test-'));
   try {
     const smokeCsv = fx('smoke-data.csv');
@@ -117,7 +117,7 @@ try {
     run('quanti.mjs', ['normalize', smokeCsv, '--output', path.join(normDir, 'missing-prov.jsonl')], 2);
     run('quanti.mjs', ['normalize', smokeCsv, '--output', path.join(normDir, 'bad-prov.jsonl'), '--provenance', 'derived'], 2);
 
-    // Full coverage with explicit --provenance source produces valid 3.0.0
+    // Full coverage with explicit --provenance source produces valid 4.0.0
     const fullIdx = path.join(normDir, 'full-source-index.json');
     run('quanti.mjs', [
       'normalize', smokeCsv,
@@ -127,7 +127,7 @@ try {
       '--provenance', 'source',
     ]);
     const fullDoc = JSON.parse(fs.readFileSync(fullIdx, 'utf8'));
-    if (fullDoc.contract_version !== 'source-index/3.0.0') throw new Error(`expected 3.0.0, got ${fullDoc.contract_version}`);
+    if (fullDoc.contract_version !== 'source-index/4.0.0') throw new Error(`expected 4.0.0, got ${fullDoc.contract_version}`);
     if (fullDoc.sources[0]?.provenance !== 'source') throw new Error(`expected source, got ${fullDoc.sources[0]?.provenance}`);
     if (!/^[a-f0-9]{64}$/.test(fullDoc.index_sha256 || '')) throw new Error(`expected stamped index_sha256, got ${fullDoc.index_sha256}`);
     assertSourceIndexValid(fullIdx);

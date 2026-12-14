@@ -522,11 +522,14 @@ test('Slice 3C: --inputs-config supports per-file mixed provenance, unread/exclu
     assert.equal(manifest.join_checks[0].cardinality, '1:N');
 
     const idx = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
-    assert.equal(idx.contract_version, 'source-index/3.0.0');
+    assert.equal(idx.contract_version, 'source-index/4.0.0');
     assert.match(idx.index_sha256, /^[a-f0-9]{64}$/);
     assert.equal(idx.sources.length, 4);
     const byId = Object.fromEntries(idx.sources.map((s) => [s.source_id, s]));
     assert.equal(byId['src-notes-primary'].provenance, 'source');
+    assert.equal(byId['src-notes-primary'].meta?.kind, 'workbook');
+    assert.equal(byId['src-notes-primary'].meta?.counts?.rows, 3);
+    assert.equal(byId['src-notes-primary'].kind, undefined);
     assert.equal(byId['src-keywords-secondary'].provenance, 'source');
     assert.equal(byId['src-keywords-secondary'].coverage.read_scope, '头部 100 关联词');
     assert.equal(byId['src-q4-unread'].coverage.status, 'unread');
@@ -965,7 +968,7 @@ test('Slice 6B (Wave 1 T-01): normalize --inputs-config supports repaired_from d
 
     // source-index.json locks untouched dirty original in origin with provenance="source" + raw SHA-256 (NEVER excluded, NO 4th enum)
     const siDoc = JSON.parse(fs.readFileSync(siPath, 'utf8'));
-    assert.equal(siDoc.contract_version, 'source-index/3.0.0');
+    assert.equal(siDoc.contract_version, 'source-index/4.0.0');
     const entry = siDoc.sources.find((s) => s.source_id === 'src-dirty-export');
     assert.ok(entry);
     assert.equal(entry.provenance, 'source');
@@ -978,12 +981,14 @@ test('Slice 6B (Wave 1 T-01): normalize --inputs-config supports repaired_from d
     assert.equal(entry.audit_layer.anchor_marks, null, 'repaired_from MUST NOT cram JSON into audit_layer.anchor_marks');
     assert.match(entry.audit_layer.method, /repaired_from:\s*移除拼接重复表头行并转为标准 UTF-8 CSV/);
 
-    assert.ok(Array.isArray(entry.audit_layer.analysis_artifacts), 'repaired_from MUST record artifacts in audit_layer.analysis_artifacts[]');
-    const byRole = new Map(entry.audit_layer.analysis_artifacts.map((a) => [a.role, a]));
+    assert.ok(Array.isArray(entry.audit_layer.artifacts), 'repaired_from MUST record artifacts in audit_layer.artifacts[]');
+    const byRole = new Map(entry.audit_layer.artifacts.map((a) => [a.role, a]));
     assert.equal(byRole.get('repaired_working_file')?.sha256, sha256File(repairedCsv));
     assert.equal(byRole.get('repair_script')?.sha256, sha256File(repairScript));
     assert.equal(byRole.get('repair_log')?.sha256, sha256File(repairLog));
-    const anchorKinds = new Set((entry.anchors ?? []).map((a) => a.kind));
+    assert.equal(byRole.get('repair_log')?.non_empty, true);
+    assert.equal(entry.meta?.repaired_from?.summary, '移除拼接重复表头行并转为标准 UTF-8 CSV');
+    const anchorKinds = new Set((entry.meta?.anchors ?? []).map((a) => a.kind));
     assert.ok(anchorKinds.has('repaired-working-file') && anchorKinds.has('repair-script') && anchorKinds.has('repair-log'));
 
     // Must pass unmodified planners-fact-check strict-files validation!

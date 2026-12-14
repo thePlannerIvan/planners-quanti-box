@@ -86,15 +86,15 @@ function runOpenArtifactAndVerifyZeroMutation(htmlPath, cwd) {
   return receipt;
 }
 
-function qualiSupportsV3() {
+function qualiSupportsV4() {
   if (!fs.existsSync(QUALI_CLI)) return false;
   const res = runNode(QUALI_CLI, ['ingest', '--help']);
-  return res.status === 0 && /source-index\/3\.0\.0|unverified_summary/.test(res.stdout || '');
+  return res.status === 0 && /source-index\/4\.0\.0|unverified_summary/.test(res.stdout || '');
 }
 
 test('Quali report.html: open-artifact zero-mutation, deterministic artifact-version, and text-edit write-back to report-spec.json', (t) => {
-  if (!qualiSupportsV3()) {
-    t.skip('sibling planners-quali-box not yet on source-index/3.0.0 in this worktree');
+  if (!qualiSupportsV4()) {
+    t.skip('sibling planners-quali-box not yet on source-index/4.0.0 in this worktree');
     return;
   }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'open-art-quali-'));

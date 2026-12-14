@@ -5,7 +5,7 @@
  *     realpathSync overwrite & path-traversal guards, immutable/upstream column collision rules,
  *     exploratory_columns auto-derivation from classification-audit.json, and tamper-proof verification.
  *   - Ticket #02: check --stage final verified-analysis.json bidirectional handoff (enriched & base fallback,
- *     multi-table handling, strict source-index/3.0.0 schema projection), multi-hop recursive blind_spots[] &
+ *     multi-table handling, strict source-index/4.0.0 schema projection), multi-hop recursive blind_spots[] &
  *     anti-laundering guards, and compute --help / SKILL.md / references/stages.md doc alignment.
  */
 import assert from 'node:assert/strict';
@@ -644,18 +644,19 @@ with open(os.environ["QUANTI_OUT"], "w", encoding="utf-8") as ofh:
 
   const qSi = path.join(qDir, 'source-index.json');
   assert.equal((await invokeFactCheck(['ledger', 'init', qSi, '--source-root', '..'])).status, 0);
-  assert.equal((await invokeFactCheck(['ledger', 'register-batch', qSi, '--stamp', '--strict-files'], {
+  assert.equal((await invokeFactCheck(['ledger', 'register', qSi, '--json-stdin', '--stamp', '--strict-files'], {
     stdin: JSON.stringify([{
       source_id: 'ds1',
-      path: 'raw/nps.csv',
-      kind: 'corpus',
-      role: '原始样本',
+      origin: { path: 'raw/nps.csv' },
       provenance: 'source',
-      coverage: 'full',
-      mode: 'normalized_corpus',
-      audit_path: 'normalized-corpus.jsonl',
-      audit_method: 'planners-quali-box/ingest',
-      snapshot_sha256: 'a'.repeat(64),
+      coverage: { status: 'full', read_scope: null, reason: null, impact_if_incomplete: null },
+      audit_layer: {
+        mode: 'normalized_corpus',
+        path: 'normalized-corpus.jsonl',
+        method: 'planners-quali-box/ingest',
+        snapshot_sha256: 'a'.repeat(64),
+      },
+      meta: { kind: 'corpus', role: '原始样本' },
     }]),
   })).status, 0);
   const qArts = [
@@ -668,25 +669,30 @@ with open(os.environ["QUANTI_OUT"], "w", encoding="utf-8") as ofh:
     report_path: 'report.md',
     kind: 'document',
     role: '定性编码',
-    method: 'planners-quali-box/v2',
+    method: 'planners-quali-box/v4',
     source_index: 'source-index.json',
     derived_from_sources: ['ds1'],
-    analysis_artifacts: qArts,
+    artifacts: qArts,
   }, null, 2));
-  assert.equal((await invokeFactCheck([
-    'ledger', 'register', qSi,
-    '--id', 'quali-nps',
-    '--path', 'quali-run/report.md',
-    '--kind', 'document',
-    '--role', '定性编码',
-    '--provenance', 'verified_derived',
-    '--mode', 'verified_analysis',
-    '--audit-path', 'verified-analysis.json',
-    '--audit-method', 'planners-quali-box/v2',
-    '--analysis-artifacts', JSON.stringify(qArts),
-    '--derived-from-sources', JSON.stringify(['ds1']),
-    '--stamp', '--strict-files',
-  ])).status, 0);
+  assert.equal((await invokeFactCheck(
+    ['ledger', 'register', qSi, '--json-stdin', '--stamp', '--strict-files'],
+    {
+      stdin: JSON.stringify({
+        source_id: 'quali-nps',
+        origin: { path: 'quali-run/report.md' },
+        provenance: 'verified_derived',
+        coverage: { status: 'full', read_scope: null, reason: null, impact_if_incomplete: null },
+        audit_layer: {
+          mode: 'verified_analysis',
+          path: 'verified-analysis.json',
+          method: 'planners-quali-box/v4',
+          artifacts: qArts,
+          derived_from_sources: ['ds1'],
+        },
+        meta: { kind: 'document', role: '定性编码' },
+      }),
+    },
+  )).status, 0);
 
   const qNormRes = await runQuanti([
     'normalize',
@@ -1425,7 +1431,7 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
   assert.equal((await runQuanti(['check', env.runDir, '--stage', 'final', '--no-handoff'])).status, 0);
 });
 
-test('Slice 6 (Ticket #02): check --stage final deterministically registers analysis_results & enriched analysis_dataset (with SHA-256, row_count, derived_columns, exploratory_columns) in verified-analysis.json while keeping source-index/3.0.0 schema strict', async (t) => {
+test('Slice 6 (Ticket #02): check --stage final deterministically registers analysis_results & enriched analysis_dataset (with SHA-256, row_count, derived_columns, exploratory_columns) in verified-analysis.json while keeping source-index/4.0.0 schema strict', async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'quanti-w2-s6-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
@@ -1480,9 +1486,9 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
   // 6a. verified-analysis.json carries exact wire shapes & disk SHA-256s for analysis_results, report_markdown, and analysis_dataset
   const vaPath = path.join(env.runDir, 'verified-analysis.json');
   const vaDoc = JSON.parse(fs.readFileSync(vaPath, 'utf8'));
-  const resultsArt = vaDoc.analysis_artifacts.find((a) => a.role === 'analysis_results');
-  const reportArt = vaDoc.analysis_artifacts.find((a) => a.role === 'report_markdown');
-  const datasetArt = vaDoc.analysis_artifacts.find((a) => a.role === 'analysis_dataset');
+  const resultsArt = vaDoc.artifacts.find((a) => a.role === 'analysis_results');
+  const reportArt = vaDoc.artifacts.find((a) => a.role === 'report_markdown');
+  const datasetArt = vaDoc.artifacts.find((a) => a.role === 'analysis_dataset');
 
   assert.deepEqual(resultsArt, {
     role: 'analysis_results',
@@ -1503,14 +1509,14 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
     exploratory_columns: [],
   });
 
-  // 6b. source-index.json stays 100% valid under source-index/3.0.0 (only path/sha256/role on audit_layer.analysis_artifacts[])
+  // 6b. source-index.json stays 100% valid under source-index/4.0.0 (only path/sha256/role on audit_layer.artifacts[])
   const siPath = path.join(env.runDir, 'source-index.json');
   const fcVal = await invokeFactCheck(['ledger', 'validate', siPath, '--strict-files']);
   assert.equal(fcVal.status, 0, `source-index.json failed strict validate:\n${fcVal.stdout}\n${fcVal.stderr}`);
   const siDoc = JSON.parse(fs.readFileSync(siPath, 'utf8'));
   const vaEntry = siDoc.sources.find((s) => s.audit_layer?.mode === 'verified_analysis');
   assert.ok(vaEntry, 'verified_analysis entry must exist in source-index.json');
-  const siDatasetArt = vaEntry.audit_layer.analysis_artifacts.find((a) => a.role === 'analysis_dataset');
+  const siDatasetArt = vaEntry.audit_layer.artifacts.find((a) => a.role === 'analysis_dataset');
   assert.deepEqual(siDatasetArt, {
     path: 'enriched-dataset.jsonl',
     sha256: datasetArt.sha256,
@@ -1521,7 +1527,7 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
   const finRes2 = await runQuanti(['check', env.runDir, '--stage', 'final', '--json']);
   assert.equal(finRes2.status, 0, `second check --stage final failed:\n${finRes2.stdout}\n${finRes2.stderr}`);
 
-  // 6d. Downstream fact-check ledger import-analysis succeeds & produces valid source-index/3.0.0 pinning enriched-dataset.jsonl
+  // 6d. Downstream fact-check ledger import-analysis succeeds & produces valid source-index/4.0.0 pinning enriched-dataset.jsonl
   const downDir = path.join(tmp, 'downstream');
   fs.mkdirSync(path.join(downDir, 'raw'), { recursive: true });
   const downSi = path.join(downDir, 'source-index.json');
@@ -1531,7 +1537,7 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
   const downVal = await invokeFactCheck(['ledger', 'validate', downSi, '--strict-files']);
   assert.equal(downVal.status, 0, `downstream source-index validate failed:\n${downVal.stdout}\n${downVal.stderr}`);
   const downDoc = JSON.parse(fs.readFileSync(downSi, 'utf8'));
-  const downDatasetArt = downDoc.sources[0].audit_layer.analysis_artifacts.find((a) => a.role === 'analysis_dataset');
+  const downDatasetArt = downDoc.sources[0].audit_layer.artifacts.find((a) => a.role === 'analysis_dataset');
   assert.ok(downDatasetArt && downDatasetArt.sha256 === datasetArt.sha256, 'downstream ledger must pin enriched-dataset.jsonl SHA-256');
 
   // 6e. Post-handoff tamper of enriched-dataset.jsonl is caught by BOTH quanti source-index and downstream source-index strict validate!
@@ -1540,10 +1546,10 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
   fs.writeFileSync(enrichedPath, origEnriched.replace('top_5pct', 'tampered'), 'utf8');
   const fcTamperSelf = await invokeFactCheck(['ledger', 'validate', siPath, '--strict-files']);
   assert.equal(fcTamperSelf.status, 1, 'tampering enriched-dataset.jsonl must fail quanti source-index strict validate');
-  assert.match(fcTamperSelf.stdout, /verified_analysis_artifact_hash_mismatch/);
+  assert.match(fcTamperSelf.stdout, /artifact_hash_mismatch/);
   const fcTamperDown = await invokeFactCheck(['ledger', 'validate', downSi, '--strict-files']);
   assert.equal(fcTamperDown.status, 1, 'tampering enriched-dataset.jsonl must fail downstream source-index strict validate');
-  assert.match(fcTamperDown.stdout, /verified_analysis_artifact_hash_mismatch/);
+  assert.match(fcTamperDown.stdout, /artifact_hash_mismatch/);
   fs.writeFileSync(enrichedPath, origEnriched, 'utf8');
 
   // 6f. Downgraded classification-audit.json propagates exploratory_columns into verified-analysis.json analysis_dataset!
@@ -1587,7 +1593,7 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
   const finExp = await runQuanti(['check', env.runDir, '--stage', 'final', '--json']);
   assert.equal(finExp.status, 0, `exploratory final check failed:\n${finExp.stdout}\n${finExp.stderr}`);
   const vaExpDoc = JSON.parse(fs.readFileSync(vaPath, 'utf8'));
-  const expDatasetArt = vaExpDoc.analysis_artifacts.find((a) => a.role === 'analysis_dataset');
+  const expDatasetArt = vaExpDoc.artifacts.find((a) => a.role === 'analysis_dataset');
   assert.deepEqual(expDatasetArt, {
     role: 'analysis_dataset',
     path: 'custom-enriched.jsonl',
@@ -1640,7 +1646,7 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
   assert.equal(singleFin.status, 0, `single fallback final check failed:\n${singleFin.stdout}\n${singleFin.stderr}`);
 
   const singleVa = JSON.parse(fs.readFileSync(path.join(env.runDir, 'verified-analysis.json'), 'utf8'));
-  const singleDatasetArt = singleVa.analysis_artifacts.find((a) => a.role === 'analysis_dataset');
+  const singleDatasetArt = singleVa.artifacts.find((a) => a.role === 'analysis_dataset');
   assert.deepEqual(singleDatasetArt, {
     role: 'analysis_dataset',
     path: 'analysis-dataset.jsonl',
@@ -1649,7 +1655,7 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
     derived_columns: [],
     exploratory_columns: [],
   });
-  const singleResultsArt = singleVa.analysis_artifacts.find((a) => a.role === 'analysis_results');
+  const singleResultsArt = singleVa.artifacts.find((a) => a.role === 'analysis_results');
   assert.deepEqual(singleResultsArt, {
     role: 'analysis_results',
     path: 'analysis-results.json',
@@ -1668,7 +1674,7 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
   );
   const downSingleDoc = JSON.parse(fs.readFileSync(downSingleSi, 'utf8'));
   assert.ok(
-    downSingleDoc.sources[0].audit_layer.analysis_artifacts.some(
+    downSingleDoc.sources[0].audit_layer.artifacts.some(
       (a) => a.role === 'analysis_dataset' && a.sha256 === singleDatasetArt.sha256,
     ),
     'downstream ledger must pin fallback base analysis-dataset.jsonl SHA-256',
@@ -1729,11 +1735,11 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
   );
   const multiPlainVa = JSON.parse(fs.readFileSync(path.join(multiRun, 'verified-analysis.json'), 'utf8'));
   assert.equal(
-    multiPlainVa.analysis_artifacts.some((a) => a.role === 'analysis_dataset'),
+    multiPlainVa.artifacts.some((a) => a.role === 'analysis_dataset'),
     false,
     'multi-table run without enriched_dataset must NOT guess a single analysis_dataset',
   );
-  assert.equal(multiPlainVa.analysis_artifacts.length, 2);
+  assert.equal(multiPlainVa.artifacts.length, 2);
   assert.equal((await invokeFactCheck(['ledger', 'validate', path.join(multiRun, 'source-index.json'), '--strict-files'])).status, 0);
 
   // 7c. Same multi-table run WITH --base-table notes + QUANTI_DERIVED_OUT -> DOES register enriched analysis_dataset!
@@ -1769,7 +1775,7 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
   const multiFinEnrich = await runQuanti(['check', multiRun, '--stage', 'final', '--json']);
   assert.equal(multiFinEnrich.status, 0, `multi-table enriched final check failed:\n${multiFinEnrich.stdout}\n${multiFinEnrich.stderr}`);
   const multiEnrichVa = JSON.parse(fs.readFileSync(path.join(multiRun, 'verified-analysis.json'), 'utf8'));
-  const multiDsArt = multiEnrichVa.analysis_artifacts.find((a) => a.role === 'analysis_dataset');
+  const multiDsArt = multiEnrichVa.artifacts.find((a) => a.role === 'analysis_dataset');
   assert.deepEqual(multiDsArt, {
     role: 'analysis_dataset',
     path: 'enriched-dataset.jsonl',
@@ -1812,7 +1818,7 @@ fs.writeFileSync(process.env.QUANTI_OUT, JSON.stringify({
   const quickFin = await runQuanti(['check', quickDir, '--stage', 'final', '--register-handoff', '--json']);
   assert.equal(quickFin.status, 0, `Quick --register-handoff final check failed:\n${quickFin.stdout}\n${quickFin.stderr}`);
   const quickVa = JSON.parse(fs.readFileSync(path.join(quickDir, 'verified-analysis.json'), 'utf8'));
-  assert.deepEqual(quickVa.analysis_artifacts, [
+  assert.deepEqual(quickVa.artifacts, [
     {
       role: 'analysis_results',
       path: 'analysis-results.json',
@@ -1858,25 +1864,33 @@ async function buildSyntheticQualiForHandoff(baseDir, {
     const isPartial = src.coverage === 'partial';
     return {
       source_id: src.id,
-      path: `raw/${src.id}.csv`,
-      kind: 'corpus',
-      role: `${src.id} 定性原始输入`,
+      origin: { path: `raw/${src.id}.csv` },
       provenance: src.provenance,
-      coverage: src.coverage ?? 'full',
+      coverage: {
+        status: src.coverage ?? 'full',
+        read_scope: isPartial && partialBlindSpot ? partialBlindSpot.read_scope : null,
+        reason: isPartial && partialBlindSpot ? partialBlindSpot.reason : null,
+        impact_if_incomplete: isPartial && partialBlindSpot ? partialBlindSpot.impact : null,
+      },
+      audit_layer: {
+        mode: 'normalized_corpus',
+        path: 'normalized-corpus.jsonl',
+        method: 'planners-quali-box/ingest',
+        snapshot_sha256: 'b'.repeat(64),
+      },
+      meta: { kind: 'corpus', role: `${src.id} 定性原始输入` },
       ...(isPartial && partialBlindSpot ? {
-        read_scope: partialBlindSpot.read_scope,
-        gap_scope: partialBlindSpot.gap_scope,
-        reason: partialBlindSpot.reason,
-        impact: partialBlindSpot.impact,
+        blind_spot: {
+          source_id: src.id,
+          gap_scope: partialBlindSpot.gap_scope,
+          reason: partialBlindSpot.reason,
+          impact: partialBlindSpot.impact,
+        },
       } : {}),
-      mode: 'normalized_corpus',
-      audit_path: 'normalized-corpus.jsonl',
-      audit_method: 'planners-quali-box/ingest',
-      snapshot_sha256: 'b'.repeat(64),
     };
   });
   assert.equal(
-    (await invokeFactCheck(['ledger', 'register-batch', qSi, '--stamp', '--strict-files'], {
+    (await invokeFactCheck(['ledger', 'register', qSi, '--json-stdin', '--stamp', '--strict-files'], {
       stdin: JSON.stringify(batchItems),
     })).status,
     0,
@@ -1893,25 +1907,30 @@ async function buildSyntheticQualiForHandoff(baseDir, {
     report_path: 'report.md',
     kind: 'document',
     role: '上游定性编码',
-    method: 'planners-quali-box/v3',
+    method: 'planners-quali-box/v4',
     source_index: 'source-index.json',
     derived_from_sources: derivedIds,
-    analysis_artifacts: qArts,
+    artifacts: qArts,
   }, null, 2));
-  const regRes = await invokeFactCheck([
-    'ledger', 'register', qSi,
-    '--id', 'quali-upstream',
-    '--path', 'quali-run/report.md',
-    '--kind', 'document',
-    '--role', '上游定性编码',
-    '--provenance', verifiedProvenance,
-    '--mode', 'verified_analysis',
-    '--audit-path', 'verified-analysis.json',
-    '--audit-method', 'planners-quali-box/v3',
-    '--analysis-artifacts', JSON.stringify(qArts),
-    '--derived-from-sources', JSON.stringify(derivedIds),
-    '--stamp', '--strict-files',
-  ]);
+  const regRes = await invokeFactCheck(
+    ['ledger', 'register', qSi, '--json-stdin', '--stamp', '--strict-files'],
+    {
+      stdin: JSON.stringify({
+        source_id: 'quali-upstream',
+        origin: { path: 'quali-run/report.md' },
+        provenance: verifiedProvenance,
+        coverage: { status: 'full', read_scope: null, reason: null, impact_if_incomplete: null },
+        audit_layer: {
+          mode: 'verified_analysis',
+          path: 'verified-analysis.json',
+          method: 'planners-quali-box/v4',
+          artifacts: qArts,
+          derived_from_sources: derivedIds,
+        },
+        meta: { kind: 'document', role: '上游定性编码' },
+      }),
+    },
+  );
   assert.equal(regRes.status, 0, `buildSyntheticQualiForHandoff register failed: ${regRes.stderr}\n${regRes.stdout}`);
   return { qDir, qSi };
 }
