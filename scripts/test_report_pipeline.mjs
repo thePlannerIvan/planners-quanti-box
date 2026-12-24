@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -46,6 +47,11 @@ try {
   run('quanti.mjs', ['check', runDir, '--stage', 'final']);
 
   const html = fs.readFileSync(path.join(runDir, 'analysis-report.html'), 'utf8');
+  const icon = html.match(/<link rel="icon"[^>]*href="data:image\/svg\+xml;base64,([A-Za-z0-9+/=]+)"/);
+  assert.ok(icon, 'offline report must embed its tab icon');
+  const iconSvg = Buffer.from(icon[1], 'base64').toString();
+  assert.match(iconSvg, /prefers-color-scheme:\s*dark/);
+  assert.equal(iconSvg.match(/<rect\b/g)?.length, 2);
   const md = fs.readFileSync(path.join(runDir, 'analysis-report.md'), 'utf8');
   if (
     !html.includes('chart-reading-guide')
