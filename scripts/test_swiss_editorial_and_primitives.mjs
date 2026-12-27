@@ -1614,7 +1614,9 @@ test('Slice 6 (T-06): SKILL.md, references/, README.md, and gallery pass full De
   const chartDoc = readDoc('references/chart-selection.md');
   const judgmentDoc = readDoc('references/judgment-synthesis.md');
   const stagesDoc = readDoc('references/stages.md');
-  const readmeMd = readDoc('README.md');
+  const entry = readDoc('README.md');
+  assert.match(entry, /\]\(TECHNICAL\.md\)/);
+  const readmeMd = entry + '\n' + readDoc('TECHNICAL.md');
   const gallerySrc = readDoc('evals/build_chart_gallery.mjs');
 
   // 1. SKILL.md conciseness + GLOSSARY alignment + zero retired rules
