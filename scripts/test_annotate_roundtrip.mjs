@@ -3,8 +3,8 @@
  * Black-box post-delivery spatial annotation round-trip tests (Deliverable 2):
  *
  * Covers BOTH planners-quali-box (`report.html`) AND planners-quanti-box (`analysis-report.html`):
- *   1. Invokes external `planners-review-core/scripts/open-artifact.mjs --entry <htmlPath> --json`;
- *   2. Verifies exit 0, `annotate: true`, and `validate-surface.mjs` PASS;
+ *   1. Invokes external `planners-annotate/scripts/annotate.mjs --entry <htmlPath> --json`;
+ *   2. Verifies exit 0, ordinary surface, and `validate-surface.mjs` PASS;
  *   3. Verifies original HTML SHA-256 bytes are 100% UNCHANGED;
  *   4. Verifies deterministic `<meta name="artifact-version">` SHA-256 fingerprint and zero web-storage usage;
  *   5. Simulates receiving `artifact-annotations/1` `text-edit` feedback, writes the edit back to
@@ -27,7 +27,7 @@ const QUALI_ROOT = path.resolve(QUANTI_ROOT, '..', 'planners-quali-box');
 const QUALI_CLI = path.join(QUALI_ROOT, 'scripts', 'quali.mjs');
 const FACT_CHECK_CLI = moduleScript('planners-fact-check', 'scripts/fact-check.mjs');
 const REVIEW_CORE_ROOT = path.resolve(QUANTI_ROOT, '..', '..', '00-system', 'planners-review-core');
-const OPEN_ARTIFACT_CLI = path.join(REVIEW_CORE_ROOT, 'scripts', 'open-artifact.mjs');
+const ANNOTATE_CLI = path.resolve(REVIEW_CORE_ROOT, '..', 'planners-annotate', 'scripts', 'annotate.mjs');
 const VALIDATE_SURFACE_CLI = path.join(REVIEW_CORE_ROOT, 'scripts', 'validate-surface.mjs');
 
 function runNode(script, args, { cwd = QUANTI_ROOT } = {}) {
@@ -59,13 +59,13 @@ function assertCleanStaticArtifact(htmlPath, versionPattern) {
   return version;
 }
 
-function runOpenArtifactAndVerifyZeroMutation(htmlPath, cwd) {
+function verifyAnnotationCopy(htmlPath, cwd) {
   const shaBefore = sha256File(htmlPath);
-  const openRes = runNode(OPEN_ARTIFACT_CLI, ['--entry', htmlPath, '--json'], { cwd });
-  assert.equal(openRes.status, 0, `open-artifact.mjs failed: ${openRes.stderr}\n${openRes.stdout}`);
+  const openRes = runNode(ANNOTATE_CLI, ['--entry', htmlPath, '--json'], { cwd });
+  assert.equal(openRes.status, 0, `annotate.mjs failed: ${openRes.stderr}\n${openRes.stdout}`);
   const receipt = JSON.parse(openRes.stdout);
   assert.equal(receipt.ok, true);
-  assert.equal(receipt.annotate, true);
+  assert.equal(receipt.source, htmlPath);
   assert.ok(receipt.surface && fs.existsSync(receipt.surface), 'surface descriptor must exist on disk');
 
   // Official validator must pass cleanly
@@ -75,13 +75,14 @@ function runOpenArtifactAndVerifyZeroMutation(htmlPath, cwd) {
   assert.equal(valJson.valid, true);
 
   const surfaceDoc = JSON.parse(fs.readFileSync(receipt.surface, 'utf8'));
-  assert.equal(surfaceDoc.annotate, true);
-  assert.equal(surfaceDoc.entry, path.basename(htmlPath));
+  assert.equal(surfaceDoc.annotate, undefined);
+  assert.notEqual(surfaceDoc.entry, path.basename(htmlPath));
+  assert.match(fs.readFileSync(receipt.entry, 'utf8'), /ReviewAnnotate/);
   assert.equal(surfaceDoc.contract_version, ['review', 'surface/2.0.0'].join('-'));
 
   // Original HTML bytes MUST be 100% UNCHANGED!
   const shaAfter = sha256File(htmlPath);
-  assert.equal(shaAfter, shaBefore, 'open-artifact.mjs MUST NOT mutate a single byte of the original HTML');
+  assert.equal(shaAfter, shaBefore, 'annotate.mjs MUST NOT mutate a single byte of the original HTML');
 
   return receipt;
 }
@@ -92,7 +93,7 @@ function qualiSupportsV4() {
   return res.status === 0 && /source-index\/4\.0\.0|unverified_summary/.test(res.stdout || '');
 }
 
-test('Quali report.html: open-artifact zero-mutation, deterministic artifact-version, and text-edit write-back to report-spec.json', (t) => {
+test('Quali report.html: annotate zero-mutation, deterministic artifact-version, and text-edit write-back to report-spec.json', (t) => {
   if (!qualiSupportsV4()) {
     t.skip('sibling planners-quali-box not yet on source-index/4.0.0 in this worktree');
     return;
@@ -290,8 +291,8 @@ test('Quali report.html: open-artifact zero-mutation, deterministic artifact-ver
   assert.equal(runNode(QUALI_CLI, ['render', runDir], { cwd: tmp }).status, 0);
   assert.equal(readArtifactVersion(fs.readFileSync(htmlPath, 'utf8')), v1, 'Quali artifact-version must be deterministic');
 
-  // Open via planners-review-core open-artifact.mjs & assert zero HTML byte mutation
-  const receipt = runOpenArtifactAndVerifyZeroMutation(htmlPath, tmp);
+  // Open via planners-annotate annotate.mjs & assert zero HTML byte mutation
+  const receipt = verifyAnnotationCopy(htmlPath, tmp);
 
   // Simulate receiving artifact-annotations/1 feedback (text-edit on headline)
   const feedbackPayload = {
@@ -332,7 +333,7 @@ test('Quali report.html: open-artifact zero-mutation, deterministic artifact-ver
   assert.ok(md2.includes(newHeadline) && !md2.includes(oldHeadline), 'Quali Markdown must reflect headline edit identically');
 });
 
-test('Quanti analysis-report.html: open-artifact zero-mutation, deterministic artifact-version, and text-edit write-back to report-spec.json', (t) => {
+test('Quanti analysis-report.html: annotate zero-mutation, deterministic artifact-version, and text-edit write-back to report-spec.json', (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'open-art-quanti-'));
   t.after(() => rmDir(tmp));
 
@@ -477,8 +478,8 @@ fs.writeFileSync(outPath, JSON.stringify({
   assert.equal(runNode(QUANTI_CLI, ['render', runDir], { cwd: tmp }).status, 0);
   assert.equal(readArtifactVersion(fs.readFileSync(htmlPath, 'utf8')), v1, 'Quanti artifact-version must be deterministic');
 
-  // Open via planners-review-core open-artifact.mjs & assert zero HTML byte mutation
-  const receipt = runOpenArtifactAndVerifyZeroMutation(htmlPath, tmp);
+  // Open via planners-annotate annotate.mjs & assert zero HTML byte mutation
+  const receipt = verifyAnnotationCopy(htmlPath, tmp);
 
   // Simulate receiving artifact-annotations/1 feedback (text-edit on hero answer)
   const feedbackPayload = {

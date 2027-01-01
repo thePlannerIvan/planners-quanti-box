@@ -26,7 +26,7 @@ const SUITES = [
   { name: 'compute enriched dataset write-back (QUANTI_DERIVED_OUT left-join, realpathSync guards, collision rules, exploratory_columns, tamper verify)', script: 'scripts/test_quanti_compute_enriched.mjs' },
   { name: 'check & handoff (10->4 collapse, 8 hard gates, MD sync, verified_analysis)', script: 'scripts/test_quanti_check_and_handoff.mjs' },
   { name: 'mixed-method handoff (Quali analysis-dataset / legacy coded-corpus + evidence_id -> Quanti + 3-hop & anti-summary)', script: 'scripts/test_mixed_handoff.mjs' },
-  { name: 'post-delivery open-artifact round-trip (Quali + Quanti zero-mutation & report-spec write-back)', script: 'scripts/test_open_artifact_roundtrip.mjs' },
+  { name: 'post-delivery planners-annotate round-trip (Quali + Quanti zero-mutation & report-spec write-back)', script: 'scripts/test_annotate_roundtrip.mjs' },
   { name: 'contracts (design stage schema & binding)', script: 'scripts/test_contracts.mjs' },
   { name: '22 charts & editorial shell (all 22 SVGs, guardrails, taste invariants)', script: 'scripts/test_chart_types.mjs' },
   { name: 'Swiss Editorial visual family & thin chart primitives (6 bug classes + deterministic render)', script: 'scripts/test_swiss_editorial_and_primitives.mjs' },

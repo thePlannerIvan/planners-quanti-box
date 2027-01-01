@@ -138,5 +138,7 @@ node "<Q>/scripts/quanti.mjs" visual-smoke <RUN_DIRECTORY> --per-chart
 
 ### 3. 交付后可选`网页批注（Artifact Annotation）`与回写源规程
 
-- `方案确认（Plan Sign-off）`在对话中完成；交付后的静态 HTML 头部输出确定性 `<meta name="artifact-version">` 锚点，兼容用户按需调用外部 `planners-review-core`（`open-artifact.mjs`）发起`网页批注（Artifact Annotation）`。
+- `方案确认（Plan Sign-off）`在对话中完成；交付后的静态 HTML 头部输出确定性 `<meta name="artifact-version">` 锚点，兼容用户按需调用外部 `planners-annotate`发起`网页批注（Artifact Annotation）`。
 - 收到批注或文字修改意见后，回写 `report-spec.json`（若涉口径或计算则同步更新 `plan.json` 与计算脚本）并重新执行 `render` → `check --stage final` → `visual-smoke`，保持 HTML 与 Markdown 永久同源一致。
+
+用户主动请求批注时，在 `planners-annotate` 目录运行 `node scripts/annotate.mjs --entry <报告.html> --json`，按其指引打开副本。缺少组件时提示 `npx skills add thePlannerIvan/planners-annotate` 和 `npx skills add thePlannerIvan/planners-review-core`。分析和静态阅读均无需安装。

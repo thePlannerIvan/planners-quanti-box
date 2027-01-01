@@ -36,7 +36,7 @@ description: 定量决策分析工具箱，面向 CSV/Excel/JSON 与分析底表
 
 - **全新原始表格起手** → 按主线步骤 1–5 顺序推进，依复杂度选 `Quick`（单表低风险描述对比）/ `Standard`（多维跨表规范化）/ `Deep`（分类、推断、驱动、增长拆解、因果或预测）。
 - **已有规范化数据包或上游`分析底表（Analysis Dataset）`（`analysis-dataset.jsonl`，兼容存量 `coded-corpus.jsonl`）** → 直接从步骤 3 续接建模与计算（混合多标签底表可直连 `coded_corpus_quant.py`）；引用定性原音时核对公共 `source-index.json` 中已登记的 `evidence_id`。
-- **已有 `analysis-results.json` / `report-spec.json` 需增改，或交付后收到外部 `open-artifact` `网页批注（Artifact Annotation）`** → 回写 `report-spec.json`（或上游脚本与规格），从步骤 4–5 重新过检与编译，保持 HTML 与 Markdown 严格同源。
+- **已有 `analysis-results.json` / `report-spec.json` 需增改，或交付后收到外部 `planners-annotate` `网页批注（Artifact Annotation）`** → 回写 `report-spec.json`（或上游脚本与规格），从步骤 4–5 重新过检与编译，保持 HTML 与 Markdown 严格同源。
 
 ### 五步执行主线（详规见 [references/stages.md](references/stages.md)）
 

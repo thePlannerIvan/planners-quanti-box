@@ -6,7 +6,7 @@
  * - 严禁内置审阅桥注入点（`{{REVIEW_BRIDGE}}`）、`ReviewBridge` 全局对象、内置 `review-bridge` 副本、
  *   `review-surface.json` 契约、`review-host.mjs` / `serve-review.mjs` / `review-inbox.mjs`、自起 HTTP 服务器、
  *   或已退役的机器确认记录（`confirmation-record.schema.json` / 静态确认表单）。
- * - 成品静态 HTML 的 `<meta name="artifact-version">` 与文档中关于「交付后可选通过外部 `open-artifact` 空间批注，
+ * - 成品静态 HTML 的 `<meta name="artifact-version">` 与文档中关于「交付后可选通过外部 `planners-annotate` 空间批注，
  *   收到修改意见后必须回写 `report-spec.json` 再重编译」的规程说明属合法交付后协作边界，不误报。
  *
  * 跑法：node scripts/test_no_review_surface.mjs
@@ -96,7 +96,7 @@ if (reds.length) {
     console.error(`  ${r.rel}${r.line ? `:${r.line}` : ''}  [${r.why}]`);
     if (r.text) console.error(`      ${r.text}`);
   }
-  console.error(`\n共 ${reds.length} 处。方案确认（Plan Sign-off）必须留在对话中，成品 HTML 仅保持静态单文件（允许交付后由外部 open-artifact 批注并回写 report-spec.json）。`);
+  console.error(`\n共 ${reds.length} 处。方案确认（Plan Sign-off）必须留在对话中，成品 HTML 仅保持静态单文件（允许交付后由外部 planners-annotate 批注并回写 report-spec.json）。`);
   process.exit(1);
 }
 console.log(`PASS no embedded review bridge or static sign-off form (scanned whole Skill tree; advisory ${notes.length})`);
